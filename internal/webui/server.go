@@ -352,6 +352,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/cherry-pick", s.handleCherryPick)
 	mux.HandleFunc("GET /api/commit-template", s.handleCommitTemplate)
 	mux.HandleFunc("GET /api/commit/messages", s.handleCommitMessages)
+	mux.HandleFunc("GET /api/commit/check", s.handleCommitCheck)
 	mux.HandleFunc("GET /api/authors", s.handleAuthors)
 	mux.HandleFunc("GET /api/signing", s.handleSigningGet)
 	mux.HandleFunc("POST /api/signing", s.handleSigningSet)

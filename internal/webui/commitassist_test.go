@@ -5,8 +5,62 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 )
+
+func TestScanDiffForSecrets(t *testing.T) {
+	diff := strings.Join([]string{
+		"diff --git a/conf.go b/conf.go",
+		"--- a/conf.go",
+		"+++ b/conf.go",
+		"@@ -0,0 +10,6 @@",
+		`+const key = "AKIAABCDEFGHIJKLMNOP"`,
+		`+password = "hunter2hunter2"`,
+		`+password = "changeme-please"`,
+		`+token := "ghp_` + strings.Repeat("a", 36) + `" // gez:allow-secret`,
+		"+-----BEGIN OPENSSH PRIVATE KEY-----",
+		"+plain line",
+		"@@ -20 +40 @@",
+		"-api_key = 'sk-ant-old'",
+		"+api_key = 'sk-ant-" + strings.Repeat("x", 30) + "'",
+	}, "\n")
+	hits := scanDiffForSecrets(diff, 50)
+	type got struct {
+		Line int
+		Kind string
+	}
+	var g []got
+	for _, h := range hits {
+		if h.Path != "conf.go" {
+			t.Errorf("path = %q", h.Path)
+		}
+		if strings.Contains(h.Preview, "IJKLMNOP") || strings.Contains(h.Preview, "hunter2hunter2") {
+			t.Errorf("secret not masked: %q", h.Preview)
+		}
+		g = append(g, got{h.Line, h.Kind})
+	}
+	want := []got{
+		{10, "AWS 액세스 키"},
+		{11, "비밀번호/키 하드코딩"},
+		{14, "개인 키"},
+		{40, "Anthropic API 키"},
+	}
+	if !reflect.DeepEqual(g, want) {
+		t.Errorf("hits = %+v\nwant %+v", g, want)
+	}
+}
+
+func TestSensitiveFileKind(t *testing.T) {
+	for p, want := range map[string]bool{
+		".env": true, "app/.env.local": true, ".env.example": false, "deploy/server.pem": true,
+		"home/.ssh/id_ed25519": true, "id_ed25519.pub": false, "main.go": false, "credentials.json": true,
+	} {
+		if got := sensitiveFileKind(p) != ""; got != want {
+			t.Errorf("sensitiveFileKind(%q) = %v, want %v", p, got, want)
+		}
+	}
+}
 
 func TestRankAuthors(t *testing.T) {
 	log := "Kim\x1fkim@x.com\nLee\x1flee@x.com\nKim\x1fKIM@x.com\nMe\x1fme@x.com\n"
@@ -27,6 +81,46 @@ func TestParseGpgColons(t *testing.T) {
 	want := []signingKey{{ID: "AAAA1111BBBB2222", Label: "AAAA1111BBBB2222 — Kim <kim@x.com>"}}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("parseGpgColons = %+v, want %+v", got, want)
+	}
+}
+
+// TestCommitCheckEndpoint stages a large file and a .env with a key and
+// expects both to be reported.
+func TestCommitCheckEndpoint(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-q")
+	runGit(t, dir, "config", "gez.largeFileThreshold", "1k")
+	write(t, filepath.Join(dir, "big.bin"), strings.Repeat("x", 2048))
+	write(t, filepath.Join(dir, "small.txt"), "ok\n")
+	write(t, filepath.Join(dir, ".env"), "AWS_KEY=AKIAABCDEFGHIJKLMNOP\n")
+	runGit(t, dir, "add", ".")
+
+	s := NewServer(dir, "", 7777)
+	s.Token = testToken
+	w := do(t, s, "GET", "/api/commit/check", "", withToken)
+	if w.Code != 200 {
+		t.Fatalf("status %d: %s", w.Code, w.Body.String())
+	}
+	var resp struct{ Data commitCheck }
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Data.Threshold != 1024 {
+		t.Errorf("threshold = %d", resp.Data.Threshold)
+	}
+	if !reflect.DeepEqual(resp.Data.Large, []largeFile{{Path: "big.bin", Size: 2048}}) {
+		t.Errorf("large = %+v", resp.Data.Large)
+	}
+	var kinds []string
+	for _, h := range resp.Data.Secrets {
+		kinds = append(kinds, h.Path+":"+h.Kind)
+	}
+	want := []string{".env:환경 변수 파일 (.env)", ".env:AWS 액세스 키"}
+	if !reflect.DeepEqual(kinds, want) {
+		t.Errorf("secrets = %v, want %v", kinds, want)
 	}
 }
 

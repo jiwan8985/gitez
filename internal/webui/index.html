@@ -248,6 +248,7 @@ header{display:flex;align-items:center;gap:6px;padding:0 14px;height:44px;
 .sig-badge.warn{color:var(--yw);border-color:var(--yw)}
 .sig-badge.bad{color:var(--rd);border-color:var(--rd2)}
 .sig-badge.unk{color:var(--mt)}
+.conf-msg{max-height:55vh;overflow-y:auto}
 
 /* ═══ HISTORY TAB ═══ */
 .hist-left{display:flex;flex-direction:column;width:340px;flex-shrink:0;
@@ -2425,8 +2426,11 @@ async function unstageAll(){try{await postApi('/api/unstage',{all:true});await r
 async function doCommit(){
   const msg=$('commitMsg').value.trim(), amend=$('amendCheck').checked;
   if(!amend&&!msg){toast('커밋 메시지를 입력해주세요','err');return;}
-  if(!amend&&S.staged.length===0&&S.unstaged.length>0)await postApi('/api/stage',{all:true});
   try{
+    if(!amend&&S.staged.length===0&&S.unstaged.length>0){
+      await postApi('/api/stage',{all:true}); await refresh();
+    }
+    if(!await preCommitCheck()) return;
     const body={message:msg,amend};
     // send sign only when the checkbox differs from commit.gpgsign
     const sc=$('signCheck');
@@ -2436,6 +2440,34 @@ async function doCommit(){
     S.cmHistory=null; onCmInput(); resetSignCheck();
     await refresh(); loadHistory(); toast('커밋 완료!','ok');
   }catch(e){toast(e.message,'err');}
+}
+
+// ── Pre-commit check: large files and secrets in what is staged ─────────────
+function fmtSize(n){
+  return n>=1<<20?(n/(1<<20)).toFixed(1)+' MB':n>=1024?(n/1024).toFixed(1)+' KB':n+' B';
+}
+async function preCommitCheck(){
+  let r;
+  try{ r=await api('/api/commit/check'); }catch(e){ return true; } // never block on a failed check
+  if(!r.large.length&&!r.secrets.length) return true;
+  let m='';
+  if(r.large.length){
+    m+=`📦 큰 파일 (${fmtSize(r.threshold)} 이상)\n`;
+    r.large.forEach(f=>m+=`  • ${f.path} — ${fmtSize(f.size)}\n`);
+    const exts=[...new Set(r.large.map(f=>{const b=basename(f.path);return b.includes('.')?'*.'+b.split('.').pop():b;}))];
+    m+=`  큰 바이너리는 Git LFS를 권장합니다: git lfs track ${exts.map(e=>'"'+e+'"').join(' ')}\n`;
+    m+=`  (GitHub는 100 MB 넘는 파일을 거부합니다)\n\n`;
+  }
+  if(r.secrets.length){
+    m+=`🔑 비밀정보로 보이는 내용\n`;
+    r.secrets.forEach(h=>{
+      m+=`  • ${h.path}${h.line?':'+h.line:''} — ${h.kind}\n`;
+      if(h.preview) m+=`      ${h.preview}\n`;
+    });
+    m+=`  실수라면 Unstage 후 .gitignore에 추가하세요. 의도한 값이면 그 줄에 gez:allow-secret 주석을 달면 다음부터 경고하지 않습니다.\n\n`;
+  }
+  m+='그래도 커밋할까요?';
+  return showConfirm(m,{title:'커밋 전 확인',okLabel:'그래도 커밋',danger:true});
 }
 
 async function doFetch(){await jobModal('Fetch','/api/fetch',{});}

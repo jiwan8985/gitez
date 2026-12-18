@@ -1,18 +1,40 @@
 package webui
 
 // Commit helpers for the Changes tab: message history, co-authors, commit
-// signing settings.
+// signing settings, the pre-commit check (large files, secrets).
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 )
+
+// runInput is run with stdin.
+func (g gitCtx) runInput(stdin string, args ...string) (string, error) {
+	c := exec.Command("git", append([]string{"-C", g.dir}, args...)...)
+	c.Stdin = strings.NewReader(stdin)
+	var stdout, stderr bytes.Buffer
+	c.Stdout = &stdout
+	c.Stderr = &stderr
+	if err := c.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", errors.New(msg)
+	}
+	return stdout.String(), nil
+}
 
 // ── Commit message history ────────────────────────────────────────────────────
 
@@ -85,6 +107,222 @@ func rankAuthors(log, myEmail string) []author {
 		list = list[:100]
 	}
 	return list
+}
+
+// ── Pre-commit check: large files and secrets ─────────────────────────────────
+
+// DefaultLargeFileThreshold is the staged file size that triggers a warning
+// unless git config gez.largeFileThreshold says otherwise (k/m/g allowed).
+const DefaultLargeFileThreshold = 5 << 20
+
+type largeFile struct {
+	Path string `json:"path"`
+	Size int64  `json:"size"`
+}
+
+type secretHit struct {
+	Path    string `json:"path"`
+	Line    int    `json:"line,omitempty"` // 0: the file name itself is the finding
+	Kind    string `json:"kind"`
+	Preview string `json:"preview,omitempty"`
+}
+
+type commitCheck struct {
+	Large     []largeFile `json:"large"`
+	Threshold int64       `json:"threshold"`
+	Secrets   []secretHit `json:"secrets"`
+}
+
+func (s *Server) handleCommitCheck(w http.ResponseWriter, r *http.Request) {
+	g := s.ctx(r)
+	res := commitCheck{Large: []largeFile{}, Secrets: []secretHit{}, Threshold: DefaultLargeFileThreshold}
+	if v, err := g.run("config", "--type=int", "gez.largeFileThreshold"); err == nil {
+		if n, err := strconv.ParseInt(v, 10, 64); err == nil && n > 0 {
+			res.Threshold = n
+		}
+	}
+
+	// Staged blobs that are added or changed: ":old new oldsha newsha S\0path\0"
+	raw, err := g.runRaw("diff", "--cached", "--raw", "-z", "--no-abbrev", "--no-renames", "--diff-filter=AMT")
+	if err != nil {
+		jsonErr(w, 500, err.Error())
+		return
+	}
+	var paths, shas []string
+	fields := strings.Split(raw, "\x00")
+	for i := 0; i+1 < len(fields); i += 2 {
+		meta := strings.Fields(fields[i])
+		if len(meta) < 5 {
+			continue
+		}
+		paths = append(paths, fields[i+1])
+		shas = append(shas, meta[3])
+	}
+	if len(shas) > 0 {
+		out, err := g.runInput(strings.Join(shas, "\n")+"\n", "cat-file", "--batch-check=%(objectsize)")
+		if err == nil {
+			sizes := strings.Fields(out)
+			for i, p := range paths {
+				if i >= len(sizes) {
+					break
+				}
+				if n, err := strconv.ParseInt(sizes[i], 10, 64); err == nil && n >= res.Threshold {
+					res.Large = append(res.Large, largeFile{Path: p, Size: n})
+				}
+			}
+		}
+	}
+
+	for _, p := range paths {
+		if kind := sensitiveFileKind(p); kind != "" {
+			res.Secrets = append(res.Secrets, secretHit{Path: p, Kind: kind})
+		}
+	}
+	diff, err := g.runRaw("-c", "core.quotePath=false", "diff", "--cached", "-U0", "--no-color",
+		"--no-ext-diff", "--no-renames", "--diff-filter=AMT")
+	if err == nil {
+		res.Secrets = append(res.Secrets, scanDiffForSecrets(diff, 50)...)
+	}
+	jsonOK(w, res)
+}
+
+var sensitiveNames = map[string]string{
+	"id_rsa": "SSH 개인 키", "id_dsa": "SSH 개인 키", "id_ecdsa": "SSH 개인 키", "id_ed25519": "SSH 개인 키",
+	"credentials.json": "자격 증명 파일", ".netrc": "자격 증명 파일", ".pypirc": "자격 증명 파일",
+	".pgpass": "자격 증명 파일", ".htpasswd": "자격 증명 파일",
+}
+
+var sensitiveExts = map[string]string{
+	".pem": "인증서/개인 키", ".key": "개인 키", ".p12": "인증서 저장소", ".pfx": "인증서 저장소",
+	".jks": "Java 키 저장소", ".keystore": "키 저장소", ".ppk": "PuTTY 개인 키",
+}
+
+// sensitiveFileKind says why a file name looks like it holds secrets, or "".
+func sensitiveFileKind(p string) string {
+	base := strings.ToLower(path.Base(p))
+	if base == ".env" || strings.HasPrefix(base, ".env.") {
+		switch strings.TrimPrefix(base, ".env.") {
+		case "example", "sample", "template", "dist", "defaults":
+			return ""
+		}
+		return "환경 변수 파일 (.env)"
+	}
+	if k, ok := sensitiveNames[base]; ok {
+		return k
+	}
+	return sensitiveExts[path.Ext(base)]
+}
+
+type secretRule struct {
+	kind string
+	re   *regexp.Regexp
+}
+
+// Checked in order; the first match on a line is reported.
+var secretRules = []secretRule{
+	{"개인 키", regexp.MustCompile(`-----BEGIN (?:[A-Z]+ )*PRIVATE KEY(?: BLOCK)?-----`)},
+	{"AWS 액세스 키", regexp.MustCompile(`\b(?:AKIA|ASIA)[0-9A-Z]{16}\b`)},
+	{"GitHub 토큰", regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9]{36,}\b|\bgithub_pat_[A-Za-z0-9_]{22,}`)},
+	{"GitLab 토큰", regexp.MustCompile(`\bglpat-[A-Za-z0-9_\-]{20,}`)},
+	{"Slack 토큰", regexp.MustCompile(`\bxox[abprs]-[A-Za-z0-9-]{10,}`)},
+	{"Google API 키", regexp.MustCompile(`\bAIza[0-9A-Za-z_\-]{35}`)},
+	{"Stripe 키", regexp.MustCompile(`\b[rs]k_live_[0-9A-Za-z]{20,}`)},
+	{"Anthropic API 키", regexp.MustCompile(`\bsk-ant-[A-Za-z0-9_\-]{20,}`)},
+	{"OpenAI API 키", regexp.MustCompile(`\bsk-(?:proj-)?[A-Za-z0-9_\-]{32,}`)},
+	{"JWT", regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}`)},
+	{"비밀번호/키 하드코딩", regexp.MustCompile(`(?i)(?:password|passwd|pwd|secret|api[_-]?key|access[_-]?key|access[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key)["']?\s*[:=]\s*["']([^"'\s]{8,})["']`)},
+}
+
+// Lines carrying one of these markers are not reported.
+var secretAllowMarkers = []string{"gez:allow-secret", "pragma: allowlist secret", "gitleaks:allow"}
+
+// placeholderValue reports values of key = "..." that are clearly not real.
+func placeholderValue(v string) bool {
+	l := strings.ToLower(v)
+	if strings.ContainsAny(v, "<>{}$%") {
+		return true
+	}
+	for _, w := range []string{"example", "placeholder", "changeme", "change_me", "your", "dummy", "xxxx", "****", "redacted", "sample", "test"} {
+		if strings.Contains(l, w) {
+			return true
+		}
+	}
+	return strings.Trim(l, l[:1]) == "" // one repeated character
+}
+
+// scanDiffForSecrets looks for secrets on the added lines of a -U0 diff.
+func scanDiffForSecrets(diff string, limit int) []secretHit {
+	hits := []secretHit{}
+	hunkRe := regexp.MustCompile(`^@@ -\d+(?:,\d+)? \+(\d+)`)
+	file, line := "", 0
+	sc := bufio.NewScanner(strings.NewReader(diff))
+	sc.Buffer(make([]byte, 64*1024), 8*1024*1024)
+	for sc.Scan() {
+		ln := sc.Text()
+		switch {
+		case strings.HasPrefix(ln, "+++ "):
+			file = strings.TrimPrefix(strings.TrimPrefix(ln, "+++ "), "b/")
+			continue
+		case strings.HasPrefix(ln, "@@"):
+			if m := hunkRe.FindStringSubmatch(ln); m != nil {
+				line, _ = strconv.Atoi(m[1])
+			}
+			continue
+		case strings.HasPrefix(ln, "+"):
+		default:
+			continue
+		}
+		text := ln[1:]
+		n := line
+		line++
+		if allowed(text) {
+			continue
+		}
+		for _, rule := range secretRules {
+			loc := rule.re.FindStringSubmatchIndex(text)
+			if loc == nil {
+				continue
+			}
+			start, end := loc[0], loc[1]
+			if len(loc) >= 4 && loc[2] >= 0 { // the value group of key = "value"
+				if placeholderValue(text[loc[2]:loc[3]]) {
+					continue
+				}
+				start, end = loc[2], loc[3]
+			}
+			hits = append(hits, secretHit{Path: file, Line: n, Kind: rule.kind, Preview: maskedPreview(text, start, end)})
+			break
+		}
+		if len(hits) >= limit {
+			break
+		}
+	}
+	return hits
+}
+
+func allowed(text string) bool {
+	for _, m := range secretAllowMarkers {
+		if strings.Contains(text, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// maskedPreview shows the line with the secret hidden except its first 4
+// characters, trimmed to about 120 characters around it.
+func maskedPreview(text string, start, end int) string {
+	secret := text[start:end]
+	keep := min(4, len(secret))
+	masked := secret[:keep] + strings.Repeat("*", min(len(secret)-keep, 12))
+	before, after := text[:start], text[end:]
+	if len(before) > 50 {
+		before = "…" + before[len(before)-50:]
+	}
+	if len(after) > 50 {
+		after = after[:50] + "…"
+	}
+	return strings.ToValidUTF8(strings.TrimSpace(before+masked+after), "")
 }
 
 // ── Commit signing ────────────────────────────────────────────────────────────
