@@ -1,87 +1,358 @@
 # gez 보완 개발 로드맵
 
-> 외부 서비스 소개 플랫폼 입점 제안을 계기로, 공개 노출 전에 필요한 보완 사항과 추가 기능을 정리한 문서입니다.
-> 작성일: 2026-12-18 · 기준 커밋: `ce2bbf4`
+> 외부 서비스 소개 플랫폼 입점 제안을 계기로, 공개 노출 전에 필요한 보완 사항과 앞으로 넣을 수 있는 기능을 정리한 문서입니다.
+> 작성일: 2026-12-18 · 기준 브랜치: `develop` · 최신 태그: `v0.7.0`
 
-현재 기능 범위(CLI 51개 명령, TUI, Web GUI)는 충분합니다. 공개 노출 전 부족한 부분은 기능 수가 아니라 **보안 · 설치 경험 · 신뢰도** 쪽입니다.
+**범례**
+- 우선순위: 🔴 P0 공개 전 필수 · 🟠 P1 신뢰도/완성도 · 🟢 P2 차별화 기능 · ⚪ P3 장기/실험
+- 난이도: **S** 반나절 이하 · **M** 1~3일 · **L** 1주 이상
 
 ---
 
-## 🔴 P0 — 공개 전 필수
+## 목차
 
-### 1. Web GUI 보안
+1. [현재 상태 요약](#1-현재-상태-요약)
+2. [마일스톤](#2-마일스톤)
+3. [🔴 P0 — 공개 전 필수](#3--p0--공개-전-필수)
+4. [🟠 P1 — 신뢰도 · 완성도](#4--p1--신뢰도--완성도)
+5. [전체 기능 후보 목록](#5-전체-기능-후보-목록)
+6. [하지 않을 것](#6-하지-않을-것)
 
-| 문제 | 위치 | 영향 |
+---
+
+## 1. 현재 상태 요약
+
+| 영역 | 현재 보유 | 빠진 것 |
 |---|---|---|
-| 모든 인터페이스에 바인딩 (`":7777"`) | `internal/webui/server.go` `ListenAndServe` | 같은 Wi‑Fi·사내망의 누구나 접속 가능 |
-| 인증 없음 + `/api/run` `type: "shell"` 임의 명령 실행 | `internal/webui/server.go` `handleRun` | 원격 명령 실행 |
-| Content-Type 검사 없이 JSON 디코딩 | `internal/webui/server.go` 각 POST 핸들러 | 악성 웹페이지가 `text/plain` POST로 `localhost:7777` 호출 → **CSRF로 로컬 명령 실행** |
-| SSE 응답에 `Access-Control-Allow-Origin: *` | `internal/webui/server.go` `handleStream` | 타 출처에서 작업 출력 열람 가능 |
-| `/api/browse` 파일시스템 전체 탐색 | `internal/webui/server.go` `handleBrowse` | 디렉터리 구조 노출 |
-
-**조치**
-- [ ] 기본 바인딩을 `127.0.0.1`로 변경, 외부 접속은 `--host` 플래그로만 허용
-- [ ] 실행 시 랜덤 세션 토큰 생성 → 브라우저 URL로 전달, 모든 API에서 검증 (Jupyter 방식)
-- [ ] `Origin` / `Host` 헤더 검증 (DNS rebinding 방지 포함)
-- [ ] POST 요청에 `Content-Type: application/json` 강제
-- [ ] `Access-Control-Allow-Origin: *` 제거
-- [ ] `shell` 타입 제거 또는 등록된 커스텀 명령만 실행하도록 제한
-- [ ] `/api/browse` 범위를 홈 디렉터리 이하 등으로 제한
-
-### 2. 설치 / 배포
-
-- [ ] **GoReleaser + GitHub Actions**로 태그 push 시 GitHub Releases에 바이너리 자동 배포 (현재 Go 설치 필수 → 진입장벽)
-- [ ] `go.mod` 모듈 경로를 `gez` → `github.com/jiwan8985/gitez`로 변경 (`go install ...@latest` 지원)
-- [ ] 바이너리 다운로드형 설치 스크립트 (`curl -fsSL ... | sh`)
-- [ ] Homebrew tap, Scoop / winget 매니페스트
-
-### 3. 저장소 기본 요건
-
-- [ ] `LICENSE` 파일 추가 (README에 MIT 배지만 있고 파일 없음)
-- [ ] README의 Go 버전(`1.22+`)과 `go.mod`(`1.24.2`) 일치시키기
-- [ ] 리포명(gitez)과 바이너리명(gez) 관계를 README 첫머리에 명시하거나 통일
+| CLI | 51개 명령 (commit, branch, rebase, bisect, worktree, submodule, sparse, flow, changelog, doctor …) | 비대화형 모드(`--yes`, `--json`) 일관성 |
+| TUI | stage · hunk stage · diff · log · 브랜치 전환, 마우스 클릭 | 충돌 해결, 검색, 테마 |
+| Web GUI | Changes / History / Branches / Graph / Tags / Stash / Commands / Workspace 탭, 폴더 브라우저, rebase·squash·clean 모달, blame, file log, `?` 단축키 도움말 | **보안**, 충돌 해결, 줄 단위 stage, 테마 |
+| 워크스페이스 | `ws add/rm/rename/ls/status/pull/fetch/sync/foreach/go` | GUI에서 일괄 작업, 그룹/태그 |
+| 연동 | VSCode tasks.json, `gez pr` (PR URL 열기), 커스텀 명령 자동 감지 (Makefile·ps1·package.json) | GitHub/GitLab API, 에디터 확장 |
+| 배포 | `make release` 크로스 컴파일, `install.sh`(소스 빌드) | Releases 자동화, 패키지 매니저 |
+| 품질 | — | 테스트 0개, CI 없음, LICENSE 파일 없음 |
 
 ---
 
-## 🟠 P1 — 신뢰도 · 완성도
+## 2. 마일스톤
 
-| 항목 | 현재 | 할 일 |
+| 버전 | 목표 | 포함 항목 |
 |---|---|---|
-| 테스트 | `_test.go` 0개 | `internal/git/runner.go`, webui 핸들러부터 임시 git 저장소 기반 테스트 |
-| CI | 없음 | GitHub Actions: build · vet · test · OS 매트릭스 (linux/macos/windows) |
-| 스크린샷 / 데모 | 없음 | README 상단에 Web GUI 스크린샷 + GIF |
-| 변경 이력 | 없음 | `CHANGELOG.md` (자체 `gez changelog` 활용) |
-| 영문 문서 | 한국어만 | `README.en.md` |
-| 위험 작업 확인 | 일부 | discard · clean · reset-to · branch 삭제 · force push 전 확인 모달 + 영향 범위 미리보기 |
-| 업데이트 | `--version`만 | 새 버전 알림, `gez update` 자가 업데이트 |
-| 오류 처리 | `json.Decode` 오류 무시 | 입력 검증 및 일관된 오류 응답 |
-| 기여 문서 | 없음 | `CONTRIBUTING.md`, 이슈/PR 템플릿, `SECURITY.md` |
+| **v0.8.0** — 안전한 공개 | 플랫폼 등록 가능한 최소 조건 | P0 전체 (보안 · 배포 · 저장소 기본 요건) |
+| **v0.9.0** — 신뢰도 | "써봐도 되겠다"는 인상 | P1 전체 (테스트 · CI · 스크린샷 · 영문 README · 위험 작업 보호) |
+| **v1.0.0** — 정식 | GUI만으로 일상 작업 완결 | 충돌 해결 UI, 줄 단위 stage, 대화형 rebase GUI, 자가 업데이트, 테마 |
+| **v1.1~1.x** — 차별화 | 다른 Git GUI와 구분되는 기능 | GitHub/GitLab 연동, AI 커밋 메시지, 워크스페이스 대시보드 고도화 |
+| **v2.x** — 확장 | 플랫폼 확대 | VSCode 확장, 데스크톱 앱 패키징, 플러그인 시스템 |
 
 ---
 
-## 🟢 P2 — 있으면 좋은 기능
+## 3. 🔴 P0 — 공개 전 필수
 
-### Web GUI
-- [ ] 충돌(conflict) 해결 UI — ours/theirs 선택, 3-way 비교
-- [ ] 대화형 리베이스 GUI — 드래그로 순서 변경, squash, drop
-- [ ] 줄 단위(line) 스테이징 (현재 hunk 단위)
-- [ ] 다크/라이트 테마, 단축키 도움말 (`?`)
-- [ ] GitHub / GitLab 연동 — PR 목록·생성, CI 상태 배지
-- [ ] 대형 저장소 대응 — 커밋 그래프 가상 스크롤
+### 3.1 Web GUI 보안 (v0.8.0, 난이도 M)
 
-### 편의 기능
-- [ ] AI 커밋 메시지 생성 (diff 기반 Conventional Commit 추천)
-- [ ] 워크스페이스 일괄 작업 (전체 프로젝트 fetch / pull)
-- [ ] 시스템 트레이 상주 / 데스크톱 앱 패키징 (Wails 등)
-- [ ] 커밋 서명(GPG/SSH) 설정 마법사
-- [ ] 다국어(i18n) — 메시지 영/한 분리
+#### 현재 문제
+
+| # | 문제 | 위치 | 공격 시나리오 |
+|---|---|---|---|
+| S1 | 모든 인터페이스 바인딩 `":7777"` | `internal/webui/server.go` `ListenAndServe` | 같은 Wi‑Fi·사내망 사용자가 `http://<내IP>:7777` 접속 → 모든 기능 사용 |
+| S2 | 인증 없음 | 모든 `/api/*` | S1·S3과 결합 시 무제한 접근 |
+| S3 | POST 핸들러가 Content-Type을 확인하지 않고 JSON 디코딩 | `handleRun` 외 전 POST 핸들러 | 사용자가 gez를 켜둔 채 악성 사이트 방문 → 사이트가 `fetch('http://localhost:7777/api/run', {method:'POST', body:'{"type":"shell","cmd":"..."}'})` (text/plain은 preflight 없음) → **로컬 명령 실행** |
+| S4 | `/api/run` `type: "shell"` / `"git"` / `"builtin"` 임의 인자 실행 | `handleRun` | S2·S3 경유 원격 명령 실행 |
+| S5 | SSE에 `Access-Control-Allow-Origin: *` | `handleStream` | 타 출처에서 작업 출력(경로·소스 일부) 열람 |
+| S6 | `/api/browse` 경로 제한 없음 | `handleBrowse` | 파일시스템 디렉터리 구조 노출 |
+| S7 | DNS rebinding 방어 없음 | 전체 | 공격자 도메인을 127.0.0.1로 재바인딩해 동일 출처로 위장 |
+
+#### 구현 사양
+
+- [ ] **바인딩**: 기본 `127.0.0.1:<port>`. `--host 0.0.0.0` 지정 시에만 외부 허용 + 시작 시 경고 출력
+- [ ] **세션 토큰**
+  - 시작 시 `crypto/rand` 32바이트 → hex 토큰 생성
+  - 브라우저는 `http://127.0.0.1:7777/?token=<t>`로 열고, 첫 요청에서 `HttpOnly; SameSite=Strict` 쿠키로 교환 후 URL에서 토큰 제거(리다이렉트)
+  - 모든 `/api/*`는 쿠키 또는 `X-Gez-Token` 헤더 검증, 실패 시 401
+  - `--token <값>` / `GEZ_TOKEN` 환경변수로 고정 토큰 허용 (스크립트 연동용)
+- [ ] **Host 검증**: `Host` 헤더가 `127.0.0.1:<port>` / `localhost:<port>` / `--host` 값이 아니면 403 (S7 차단)
+- [ ] **Origin 검증**: 상태 변경 요청(POST/DELETE)은 `Origin`이 자기 자신이 아니면 403
+- [ ] **Content-Type 강제**: POST/DELETE는 `application/json`만 허용 → 단순 요청 CSRF 차단
+- [ ] **CORS 헤더 제거**: `Access-Control-Allow-Origin: *` 삭제
+- [ ] **`/api/run` 축소**
+  - `shell` 타입 제거 (커스텀 명령은 `custom` 타입으로 이름만 받아 실행)
+  - `git` 타입은 허용 서브커맨드 목록(allowlist)으로 제한
+  - `builtin`은 `gez-commands` 목록에 있는 명령만 허용
+- [ ] **`/api/browse` 제한**: 기본 홈 디렉터리 이하, `--browse-root` 옵션으로 변경
+- [ ] **미들웨어 구조**: `Handler()`에서 `withSecurity(mux)` 한 겹으로 감싸 핸들러별 누락 방지
+- [ ] **보안 헤더**: `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'self'`, `X-Frame-Options: DENY`
+
+#### 완료 기준
+- 다른 기기에서 `<IP>:7777` 접속 불가
+- 토큰 없이 `curl -X POST localhost:7777/api/commit` → 401
+- 외부 Origin에서 `text/plain` POST → 403/415
+- 보안 미들웨어 단위 테스트 통과
+
+### 3.2 설치 / 배포 (v0.8.0, 난이도 M)
+
+- [ ] **모듈 경로 변경**: `go.mod` `module gez` → `module github.com/jiwan8985/gitez`, 전체 import 수정
+  - 완료 기준: `go install github.com/jiwan8985/gitez@latest` 성공 (바이너리명은 `gitez` → 필요 시 `cmd/gez/main.go`로 진입점 이동해 `.../gitez/cmd/gez@latest`로 `gez` 설치)
+- [ ] **GoReleaser** (`.goreleaser.yaml`)
+  - 대상: darwin amd64/arm64, linux amd64/arm64, windows amd64/arm64
+  - 산출물: tar.gz / zip, `checksums.txt`, 버전은 `-X main.version={{.Version}}`
+  - 릴리스 노트 자동 생성 (Conventional Commits 그룹)
+- [ ] **GitHub Actions** `release.yml`: `v*` 태그 push → GoReleaser 실행
+- [ ] **설치 스크립트 개편**: `install.sh`를 소스 빌드 → 최신 Release 바이너리 다운로드 + 체크섬 검증으로 변경, `install.ps1` 추가
+- [ ] **패키지 매니저**: Homebrew tap(`jiwan8985/homebrew-tap`), Scoop bucket, winget 매니페스트 (GoReleaser로 자동화)
+- [ ] **Linux 패키지**: `.deb` / `.rpm` (GoReleaser nfpm)
+
+### 3.3 저장소 기본 요건 (v0.8.0, 난이도 S)
+
+- [ ] `LICENSE` (MIT) 파일 추가
+- [ ] README 요구사항 `Go 1.22+` ↔ `go.mod` `1.24.2` 일치
+- [ ] README 첫머리에 "리포명 gitez / 명령어 gez" 명시
+- [ ] README 설치 섹션을 "바이너리 설치"를 1순위로 재구성
+- [ ] GitHub 리포 About: 설명 · 토픽(`git`, `git-gui`, `tui`, `cli`, `go`) · 홈페이지 링크
+- [ ] `.gitignore`에 개인 파일 패턴 정리 (루트 스크린샷 등)
 
 ---
 
-## 권장 진행 순서
+## 4. 🟠 P1 — 신뢰도 · 완성도
 
-1. **P0-1 보안 수정** — 보안 구멍이 있는 상태로 노출되면 오히려 평판에 악영향
-2. LICENSE 추가 · 모듈 경로 수정 · GoReleaser 배포
-3. README 스크린샷/GIF + 한 줄 설치 명령
-4. CI + 기본 테스트
-5. 플랫폼 등록 회신 → P2는 공개 로드맵으로 운영
+### 4.1 테스트 (v0.9.0, 난이도 L)
+
+- [ ] 테스트 헬퍼: `t.TempDir()`에 `git init` + 커밋 생성하는 `testrepo` 패키지
+- [ ] `internal/git/runner.go` — status 파싱, 브랜치 목록, ahead/behind 계산
+- [ ] `internal/webui` — `httptest`로 주요 API (status, stage, commit, branch, stash) + 보안 미들웨어
+- [ ] `internal/custom/detect.go` — Makefile / package.json / ps1 감지
+- [ ] `internal/workspace` — 등록·이름 변경·삭제, 설정 파일 마이그레이션
+- [ ] `internal/flow` — feature/release/hotfix 시나리오
+- [ ] 목표 커버리지: 핵심 패키지 60% 이상
+
+### 4.2 CI (v0.9.0, 난이도 S)
+
+- [ ] `ci.yml`: push/PR 시 `go build`, `go vet`, `go test -race`, OS 매트릭스(ubuntu/macos/windows)
+- [ ] `golangci-lint`
+- [ ] `govulncheck` (의존성 취약점)
+- [ ] Dependabot (gomod, github-actions)
+- [ ] README에 CI · Release · Go Report Card 배지
+
+### 4.3 문서 · 첫인상 (v0.9.0, 난이도 M)
+
+- [ ] README 상단에 Web GUI 스크린샷 3장 (Changes / Graph / Workspace) + 30초 데모 GIF
+- [ ] TUI 데모 (asciinema 또는 [vhs](https://github.com/charmbracelet/vhs))
+- [ ] `README.en.md` 영문판, 상단에 언어 전환 링크
+- [ ] `CHANGELOG.md` — `gez changelog`로 생성, 릴리스마다 갱신
+- [ ] "다른 도구와 비교" 섹션 (lazygit · GitKraken · SourceTree · GitHub Desktop 대비 장점)
+- [ ] 문서 사이트 (GitHub Pages + 기존 `docs/*.md`)
+- [ ] 서비스 소개용 한 줄 소개 · 3줄 소개 문구
+
+### 4.4 안정성 · UX (v0.9.0, 난이도 M)
+
+- [ ] **위험 작업 보호**: discard · clean · reset --hard · 브랜치 삭제 · force push · stash drop
+  - 영향 범위 미리보기 (지워질 파일 목록, 사라질 커밋 수)
+  - 실행 직전 자동 백업 ref (`refs/gez/backup/<timestamp>`) → `gez undo`로 복구
+- [ ] force push는 항상 `--force-with-lease` 사용
+- [ ] API 입력 검증: `json.Decode` 오류 무시 제거, 필수 필드 검사, 일관된 `{error, code}` 응답
+- [ ] 장시간 작업 취소 버튼 (SSE 작업 kill)
+- [ ] 서버 종료 시 실행 중 작업 정리 (graceful shutdown)
+- [ ] 포트 사용 중이면 다음 빈 포트 자동 선택
+- [ ] 저장소가 아닌 폴더에서 실행 시 안내 화면 (init / clone / 최근 저장소)
+- [ ] 오류 메시지 한국어화 + 해결 방법 안내 (예: 인증 실패 → `gez doctor` 안내)
+
+### 4.5 업데이트 (v0.9.0, 난이도 S)
+
+- [ ] 하루 1회 GitHub Releases 최신 버전 확인 → 새 버전 알림 (`GEZ_NO_UPDATE_CHECK=1`로 끄기)
+- [ ] `gez update` 자가 업데이트 (체크섬 검증)
+
+### 4.6 커뮤니티 (v0.9.0, 난이도 S)
+
+- [ ] `CONTRIBUTING.md` (빌드 · 테스트 · 커밋 규칙)
+- [ ] `SECURITY.md` (취약점 제보 경로)
+- [ ] 이슈 템플릿 (버그 / 기능 제안), PR 템플릿
+- [ ] `CODE_OF_CONDUCT.md`
+- [ ] GitHub Discussions 활성화
+
+---
+
+## 5. 전체 기능 후보 목록
+
+### 5.1 Web GUI
+
+#### 변경사항 / 커밋
+| 기능 | 우선 | 난이도 | 설명 |
+|---|---|---|---|
+| 줄 단위 stage/unstage | 🟢 P2 | M | diff에서 줄 선택 → 부분 stage (현재 hunk 단위) |
+| side-by-side diff | 🟢 P2 | M | unified / split 전환 |
+| 단어 단위 diff 하이라이트 | 🟢 P2 | S | `--word-diff` 기반 |
+| 구문 강조 | 🟢 P2 | M | 언어별 syntax highlight |
+| 이미지 diff | ⚪ P3 | M | 전/후 나란히, 오버레이 |
+| 공백 무시 토글 | 🟢 P2 | S | `-w` 옵션 |
+| 커밋 메시지 히스토리 | 🟢 P2 | S | 최근 메시지 재사용 |
+| 커밋 메시지 린트 | 🟢 P2 | S | 제목 길이, Conventional 형식 실시간 검사 |
+| 커밋 템플릿 / Co-author 추가 | 🟢 P2 | S | 공동 작성자 선택 |
+| amend 체크박스 | 🟢 P2 | S | 커밋 폼에서 바로 amend |
+| GPG/SSH 서명 커밋 표시 · 설정 | 🟢 P2 | M | 서명 상태 배지, 설정 마법사 |
+| `.gitignore`에 추가 (우클릭) | 🟢 P2 | S | 파일/확장자/폴더 단위 |
+| 파일 열기 (에디터 연동) | 🟢 P2 | S | `code`, `idea`, `$EDITOR` |
+| 대용량 파일 / LFS 경고 | ⚪ P3 | S | 커밋 전 크기 검사 |
+| 비밀정보 커밋 경고 | 🟢 P2 | M | `.env`, 키 패턴 감지 |
+
+#### 충돌 해결
+| 기능 | 우선 | 난이도 | 설명 |
+|---|---|---|---|
+| 충돌 파일 목록 · 상태 배너 | 🟢 P2 | S | merge/rebase/cherry-pick 진행 중 표시 |
+| ours/theirs 한 번에 선택 | 🟢 P2 | S | 파일 단위 |
+| 블록 단위 충돌 해결 에디터 | 🟢 P2 | L | 3-way (base / ours / theirs) + 결과 편집 |
+| continue / abort / skip 버튼 | 🟢 P2 | S | rebase·merge·cherry-pick 공통 |
+| 외부 mergetool 실행 | 🟢 P2 | S | `git mergetool` 연동 |
+
+#### 히스토리 / 그래프
+| 기능 | 우선 | 난이도 | 설명 |
+|---|---|---|---|
+| 대화형 rebase GUI | 🟢 P2 | L | 드래그 순서 변경, pick/squash/fixup/drop/reword |
+| 커밋 그래프 가상 스크롤 | 🟢 P2 | M | 수만 커밋 저장소 대응 |
+| 그래프 필터 | 🟢 P2 | M | 브랜치 · 작성자 · 기간 · 경로 |
+| 두 커밋/브랜치 비교 | 🟢 P2 | M | `A..B` diff 및 커밋 목록 |
+| 커밋 드래그 → cherry-pick | ⚪ P3 | M | 그래프에서 브랜치로 드롭 |
+| 브랜치 드래그 → merge/rebase | ⚪ P3 | M | |
+| 파일 히스토리 타임라인 | 🟢 P2 | M | 파일의 시점별 내용 탐색 |
+| blame 개선 | 🟢 P2 | M | 해당 커밋 이전 blame으로 이동 |
+| reflog GUI | 🟢 P2 | M | 잃어버린 커밋 복구 |
+| bisect GUI | ⚪ P3 | M | good/bad 버튼 진행 |
+| 커밋 링크 공유 | ⚪ P3 | S | 원격 호스팅 커밋 URL 복사 |
+
+#### 브랜치 / 원격
+| 기능 | 우선 | 난이도 | 설명 |
+|---|---|---|---|
+| 원격 브랜치 checkout (추적 생성) | 🟢 P2 | S | |
+| 병합된 브랜치 일괄 정리 | 🟢 P2 | S | 로컬·원격 merged 브랜치 삭제 |
+| ahead/behind 배지 | 🟢 P2 | S | 브랜치 목록 |
+| 브랜치 보호 표시 | 🟢 P2 | S | main/develop 삭제·force push 차단 |
+| remote 관리 GUI | 🟢 P2 | S | add / rename / set-url / prune |
+| submodule / worktree GUI | ⚪ P3 | M | CLI 기능의 GUI 노출 |
+| Git Flow GUI | 🟢 P2 | M | feature/release/hotfix start·finish 버튼 |
+
+#### 화면 / 사용성
+| 기능 | 우선 | 난이도 | 설명 |
+|---|---|---|---|
+| 다크/라이트 테마 | 🟢 P2 | S | 시스템 설정 연동 |
+| 명령 팔레트 (`Ctrl+K`) | 🟢 P2 | M | 모든 동작 검색 실행 |
+| 단축키 사용자 정의 | ⚪ P3 | M | |
+| 패널 크기 조절 · 레이아웃 저장 | 🟢 P2 | S | |
+| 실시간 상태 갱신 | 🟢 P2 | M | 30초 폴링 → `fsnotify` + SSE 푸시 |
+| 알림 토스트 · 작업 로그 패널 | 🟢 P2 | S | 실행한 git 명령 표시 (학습 효과) |
+| "이 작업이 실행할 git 명령" 미리보기 | 🟢 P2 | S | 초보자 학습용 차별화 포인트 |
+| 접근성 (키보드 내비게이션, ARIA) | ⚪ P3 | M | |
+| 모바일 레이아웃 | ⚪ P3 | M | 읽기 전용 위주 |
+| 다국어 (한/영) | 🟢 P2 | M | GUI 문자열 리소스 분리 |
+
+### 5.2 TUI
+
+| 기능 | 우선 | 난이도 | 설명 |
+|---|---|---|---|
+| 충돌 해결 화면 | 🟢 P2 | M | ours/theirs 선택, continue/abort |
+| 줄 단위 stage | 🟢 P2 | M | |
+| 브랜치 · stash · 태그 패널 | 🟢 P2 | M | |
+| 검색 (`/`) | 🟢 P2 | S | 파일 · 커밋 |
+| 색상 테마 · 설정 파일 | ⚪ P3 | S | |
+| 워크스페이스 전환 | 🟢 P2 | S | TUI 안에서 프로젝트 선택 |
+| 커밋 그래프 | ⚪ P3 | M | |
+
+### 5.3 CLI
+
+| 기능 | 우선 | 난이도 | 설명 |
+|---|---|---|---|
+| 전역 `--yes` / `--no-input` | 🟠 P1 | M | 대화형 프롬프트 없이 스크립트에서 사용 |
+| `--json` 출력 | 🟢 P2 | M | status, log, ws 등 → 다른 도구 연동 |
+| `gez explain <git명령>` | 🟢 P2 | S | git 명령 의미 한국어 설명 (학습 도구) |
+| `gez undo` 범위 확대 | 🟢 P2 | M | 마지막 N개 작업 히스토리 기반 되돌리기 |
+| `gez sync` 충돌 시 안내 | 🟢 P2 | S | |
+| `gez stats` 시각화 | ⚪ P3 | S | 작성자/기간별 차트 (터미널) |
+| `gez lfs` | ⚪ P3 | S | Git LFS 설정 도우미 |
+| `gez secrets` | ⚪ P3 | M | 커밋 히스토리 비밀정보 스캔 |
+| 셸 자동완성 강화 | 🟢 P2 | S | 브랜치 · 프로젝트명 동적 완성 |
+| 설정 파일 통합 | 🟠 P1 | M | `~/.config/gez/config.toml` (포트, 테마, 에디터, 업데이트 확인) |
+
+### 5.4 워크스페이스
+
+| 기능 | 우선 | 난이도 | 설명 |
+|---|---|---|---|
+| GUI 일괄 fetch/pull/sync | 🟢 P2 | S | CLI에 있는 `ws` 일괄 작업 GUI 노출 |
+| 프로젝트 그룹 / 태그 | 🟢 P2 | M | "회사", "개인" 등 묶음 |
+| 폴더 스캔 자동 등록 | 🟢 P2 | S | 하위 폴더 git 저장소 일괄 등록 |
+| 대시보드 | 🟢 P2 | M | 미커밋 · 미푸시 · 뒤처진 프로젝트 하이라이트 |
+| 즐겨찾기 / 최근 저장소 | 🟢 P2 | S | |
+| 워크스페이스 내보내기/가져오기 | ⚪ P3 | S | 다른 PC로 설정 이전 |
+| 여러 저장소 동시 브랜치 생성 | ⚪ P3 | M | 멀티 레포 기능 개발용 |
+
+### 5.5 호스팅 서비스 연동 (GitHub / GitLab / Gitea / Bitbucket)
+
+| 기능 | 우선 | 난이도 | 설명 |
+|---|---|---|---|
+| 인증 | 🟢 P2 | M | `gh auth token` 재사용 또는 OS 키체인 저장 |
+| PR/MR 생성 | 🟢 P2 | M | 제목·본문 자동 채움 (커밋 기반) |
+| PR 목록 · 상태 · 리뷰 상태 | 🟢 P2 | M | |
+| PR 브랜치 checkout | 🟢 P2 | S | |
+| CI 상태 배지 | 🟢 P2 | M | 커밋/브랜치별 Actions 결과 |
+| 이슈 연결 | ⚪ P3 | M | 브랜치명 ↔ 이슈 번호, 커밋 메시지 `#123` 링크 |
+| 원격 저장소 생성 + 첫 push | ⚪ P3 | M | `gez init` 연장 |
+| 릴리스 생성 | ⚪ P3 | M | 태그 + 체인지로그 → GitHub Release |
+
+### 5.6 AI 기능 (선택, opt-in)
+
+| 기능 | 우선 | 난이도 | 설명 |
+|---|---|---|---|
+| 커밋 메시지 생성 | 🟢 P2 | M | staged diff → Conventional Commit 제안 |
+| PR 설명 생성 | ⚪ P3 | M | 브랜치 커밋/diff 요약 |
+| 커밋 분할 제안 | ⚪ P3 | L | 섞인 변경을 논리 단위로 나누기 |
+| 충돌 해결 제안 | ⚪ P3 | L | |
+| 자연어 → git 명령 | ⚪ P3 | M | "어제 커밋 되돌려줘" → 명령 미리보기 후 실행 |
+| 코드 리뷰 요약 | ⚪ P3 | M | |
+
+> AI 기능 원칙: 기본 꺼짐, API 키는 사용자 제공, 전송 전 diff 미리보기, 로컬 모델(Ollama 등) 선택 가능.
+
+### 5.7 에디터 / 플랫폼 확장
+
+| 기능 | 우선 | 난이도 | 설명 |
+|---|---|---|---|
+| VSCode 확장 | ⚪ P3 | L | 사이드바에 gez Web GUI 웹뷰 |
+| JetBrains 외부 도구 설정 생성 | ⚪ P3 | S | `gez vscode`와 같은 방식 |
+| 데스크톱 앱 (Wails/Tauri) | ⚪ P3 | L | 브라우저 없이 독립 실행, 트레이 상주 |
+| 시스템 트레이 / 메뉴바 | ⚪ P3 | M | 워크스페이스 상태 알림 |
+| 플러그인 시스템 | ⚪ P3 | L | 사용자 스크립트로 메뉴·명령 추가 |
+| 원격 서버 저장소 (SSH 터널) | ⚪ P3 | M | `gez gui --ssh host:/path` |
+
+### 5.8 성능
+
+| 항목 | 우선 | 난이도 | 설명 |
+|---|---|---|---|
+| git 호출 결과 캐싱 | 🟢 P2 | M | status/branches 중복 호출 줄이기 |
+| `/api/browse` 병렬화 | 🟢 P2 | S | 하위 폴더마다 `git rev-parse` 직렬 실행 → `.git` 존재 확인으로 대체 |
+| 대형 diff 지연 로딩 | 🟢 P2 | M | 파일별 접기, 크기 제한 |
+| `index.html`(130KB) 분리 · 압축 | ⚪ P3 | M | JS/CSS 분리, gzip, 캐시 헤더 |
+| 동시 git 작업 잠금 | 🟠 P1 | S | `index.lock` 충돌 방지용 저장소별 뮤텍스 |
+
+### 5.9 운영 / 관측
+
+| 항목 | 우선 | 난이도 | 설명 |
+|---|---|---|---|
+| `--verbose` / 로그 파일 | 🟠 P1 | S | 문제 보고용 |
+| `gez doctor` 확장 | 🟢 P2 | S | 버전 · OS · git 버전 · 설정 요약 출력 (이슈 첨부용) |
+| 익명 사용 통계 | ⚪ P3 | M | 기본 꺼짐, 명시적 동의 시에만 |
+| 크래시 리포트 안내 | ⚪ P3 | S | panic 시 이슈 템플릿 링크 출력 |
+
+---
+
+## 6. 하지 않을 것
+
+범위를 지키기 위해 아래는 당분간 하지 않습니다.
+
+- 자체 git 구현 (go-git 등으로 교체) — 시스템 git 호출 방식 유지
+- 클라우드 계정 · 서버 동기화 — 로컬 우선 도구로 유지
+- 다중 사용자 원격 접속 서버 모드 — 보안 부담이 큼 (필요 시 SSH 터널 권장)
+- 코드 호스팅 기능 자체 (이슈 트래커, 위키 등)
+
+---
+
+## 진행 원칙
+
+1. **보안 먼저** — P0-3.1 완료 전에는 외부 플랫폼 등록·홍보하지 않음
+2. 기능 추가 시 테스트 동반 (v0.9.0 이후)
+3. GUI 기능은 "실행될 git 명령"을 보여준다 — 초보자 학습 도구라는 정체성 유지
+4. 위험 작업은 항상 미리보기 + 백업 + undo 가능하게
