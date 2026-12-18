@@ -106,14 +106,17 @@
 - [ ] **패키지 매니저**: Homebrew tap(`jiwan8985/homebrew-tap`), Scoop bucket, winget 매니페스트 (GoReleaser로 자동화)
 - [ ] **Linux 패키지**: `.deb` / `.rpm` (GoReleaser nfpm)
 
-### 3.3 저장소 기본 요건 (v0.8.0, 난이도 S)
+### 3.3 저장소 기본 요건 (v0.8.0, 난이도 S) — 🟡 일부 남음
 
-- [ ] `LICENSE` (MIT) 파일 추가
-- [ ] README 요구사항 `Go 1.22+` ↔ `go.mod` `1.24.2` 일치
-- [ ] README 첫머리에 "리포명 gitez / 명령어 gez" 명시
-- [ ] README 설치 섹션을 "바이너리 설치"를 1순위로 재구성
-- [ ] GitHub 리포 About: 설명 · 토픽(`git`, `git-gui`, `tui`, `cli`, `go`) · 홈페이지 링크
-- [ ] `.gitignore`에 개인 파일 패턴 정리 (루트 스크린샷 등)
+- [x] `LICENSE` (MIT) 파일 추가
+- [x] README 요구사항 `Go 1.22+` ↔ `go.mod` `1.24.2` 일치 → README · `docs/install.md` 모두 `1.24+`
+- [x] README 첫머리에 "리포명 gitez / 명령어 gez" 명시
+- [ ] README 설치 섹션을 "바이너리 설치"를 1순위로 재구성 — **3.2 Releases 배포 후 진행** (없는 바이너리를 안내하지 않기 위해 보류)
+- [ ] GitHub 리포 About: 설명 · 토픽 · 홈페이지 링크 — **GitHub 웹에서 직접 입력** (로컬에 `gh` CLI 없음)
+  - 설명: `브라우저 GUI + TUI + CLI로 git을 쉽게 — 여러 프로젝트를 한 곳에서 (Go, 단일 바이너리)`
+  - 토픽: `git` `git-gui` `git-client` `tui` `cli` `golang` `developer-tools` `korean`
+  - 홈페이지: 문서 사이트 생기기 전까지 비워 둠
+- [x] `.gitignore`에 개인 파일 패턴 정리 (루트 캡처 이미지, `.env`, IDE 설정)
 
 ---
 
@@ -380,6 +383,18 @@
 - Web GUI: `status --porcelain=v1 -z` 파싱으로 교체 — 공백·한글 파일명, rename 원본 경로 정확히 처리
 - CLI(`gez status`, `commit`, `diff`, `restore`, `reset` 등): `git.RunRaw`로 앞 공백 보존, `core.quotePath=false`로 한글 파일명 표시
 - 회귀 테스트: `internal/webui/status_test.go`, `internal/git/runner_test.go`
+
+### 2026-12-18 — 3.3 저장소 기본 요건 (develop)
+
+| 커밋 | 내용 |
+|---|---|
+| `400f3a3` | MIT `LICENSE` 추가 |
+| `7b57a40` | Go 요구 버전 `1.24+`로 통일, 저장소명·명령어명 안내, README 라이선스 링크 |
+| `ae0a7f5` | `.gitignore` 패턴 추가 |
+
+보류: 바이너리 설치 우선 README(3.2 이후), GitHub About(웹에서 직접 입력)
+
+> CI/CD · GitHub Actions 항목(3.2 GoReleaser·release.yml, 4.2 CI)은 GitHub Pro 전환 후 진행 예정.
 
 ### 남은 기술 부채
 - [ ] `internal/webui/server.go` gofmt 미적용 (이번 작업 이전부터, 별도 커밋으로 정리 필요)
