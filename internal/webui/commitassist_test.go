@@ -152,6 +152,43 @@ func TestCommitCheckEndpoint(t *testing.T) {
 	}
 }
 
+// TestBlobEndpoint serves an image from the worktree and the index, refuses
+// non-images and paths outside the repository.
+func TestBlobEndpoint(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	dir := t.TempDir()
+	runGit(t, dir, "init", "-q")
+	write(t, filepath.Join(dir, "a.png"), "staged")
+	write(t, filepath.Join(dir, "a.txt"), "text")
+	runGit(t, dir, "add", ".")
+	write(t, filepath.Join(dir, "a.png"), "worktree")
+
+	s := NewServer(dir, "", 7777)
+	s.Token = testToken
+	for _, c := range []struct {
+		target string
+		code   int
+		body   string
+	}{
+		{"/api/blob?path=a.png", 200, "worktree"},
+		{"/api/blob?path=a.png&rev=:", 200, "staged"},
+		{"/api/blob?path=a.txt", 400, ""},
+		{"/api/blob?path=../a.png", 400, ""},
+		{"/api/blob?path=a.png&rev=--output=x", 400, ""},
+		{"/api/blob?path=missing.png&rev=HEAD", 404, ""},
+	} {
+		w := do(t, s, "GET", c.target, "", withToken)
+		if w.Code != c.code || (c.body != "" && w.Body.String() != c.body) {
+			t.Errorf("%s: %d %q, want %d %q", c.target, w.Code, w.Body.String(), c.code, c.body)
+		}
+		if c.code == 200 && !strings.Contains(w.Header().Get("Content-Security-Policy"), "sandbox") {
+			t.Errorf("%s: missing sandbox CSP", c.target)
+		}
+	}
+}
+
 // testRepoServer makes a repository with two commits (the second by another
 // author) and returns a server on it with GET/POST helpers.
 func testRepoServer(t *testing.T) (dir string, get func(string, any), post func(string, string) int) {

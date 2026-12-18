@@ -358,6 +358,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/open", s.handleOpenFile)
 	mux.HandleFunc("GET /api/signing", s.handleSigningGet)
 	mux.HandleFunc("POST /api/signing", s.handleSigningSet)
+	mux.HandleFunc("GET /api/blob", s.handleBlob)
 	mux.HandleFunc("POST /api/undo", s.handleUndo)
 	mux.HandleFunc("GET /api/workspace", s.handleWorkspace)
 	mux.HandleFunc("POST /api/stage/hunk", s.handleStageHunk)

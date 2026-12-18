@@ -2,7 +2,7 @@ package webui
 
 // Commit helpers for the Changes tab: message history, co-authors, commit
 // signing settings, the pre-commit check (large files, secrets), .gitignore,
-// opening files in an editor.
+// opening files in an editor, raw file contents for image diffs.
 
 import (
 	"bufio"
@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"mime"
 	"net/http"
 	"os"
 	"os/exec"
@@ -659,4 +660,92 @@ func (g gitCtx) signatureInfo(hash string) map[string]string {
 		st = "S"
 	}
 	return map[string]string{"status": st, "signer": f[1], "key": f[2]}
+}
+
+// ── Raw file contents (image diff) ────────────────────────────────────────────
+
+const maxBlobSize = 30 << 20
+
+// handleBlob serves an image file's bytes from the working tree (rev empty),
+// the index (rev ":") or a commit (rev = revision, e.g. HEAD or <hash>^).
+// Only image types are served, under a CSP that forbids scripts, so an SVG
+// opened directly cannot run code in the GUI's origin.
+func (s *Server) handleBlob(w http.ResponseWriter, r *http.Request) {
+	g := s.ctx(r)
+	q := r.URL.Query()
+	p, rev := q.Get("path"), q.Get("rev")
+	ctype := imageType(p)
+	if ctype == "" {
+		jsonErr(w, 400, "image files only")
+		return
+	}
+	var data []byte
+	if rev == "" {
+		top, err := g.topLevel()
+		if err != nil {
+			jsonErr(w, 500, err.Error())
+			return
+		}
+		f, err := repoFile(top, p)
+		if err != nil {
+			jsonErr(w, 400, err.Error())
+			return
+		}
+		st, err := os.Stat(f)
+		if err != nil || st.IsDir() {
+			jsonErr(w, 404, "not found")
+			return
+		}
+		if st.Size() > maxBlobSize {
+			jsonErr(w, 413, "file too large")
+			return
+		}
+		if data, err = os.ReadFile(f); err != nil {
+			jsonErr(w, 500, err.Error())
+			return
+		}
+	} else {
+		if rev != ":" && rejectOptionArgs(w, rev) {
+			return
+		}
+		obj := rev + ":" + p
+		if rev == ":" {
+			obj = ":" + p
+		}
+		if n, err := g.run("cat-file", "-s", obj); err != nil {
+			jsonErr(w, 404, "not found")
+			return
+		} else if sz, _ := strconv.ParseInt(n, 10, 64); sz > maxBlobSize {
+			jsonErr(w, 413, "file too large")
+			return
+		}
+		out, err := g.runRaw("cat-file", "blob", obj)
+		if err != nil {
+			jsonErr(w, 404, "not found")
+			return
+		}
+		data = []byte(out)
+	}
+	w.Header().Set("Content-Type", ctype)
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Write(data)
+}
+
+var imageExts = []string{".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".ico", ".svg", ".avif"}
+
+func imageType(p string) string {
+	ext := strings.ToLower(path.Ext(p))
+	for _, e := range imageExts {
+		if ext == e {
+			if ext == ".svg" {
+				return "image/svg+xml"
+			}
+			if t := mime.TypeByExtension(ext); strings.HasPrefix(t, "image/") {
+				return t
+			}
+			return "image/" + strings.TrimPrefix(ext, ".")
+		}
+	}
+	return ""
 }

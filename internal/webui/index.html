@@ -249,6 +249,24 @@ header{display:flex;align-items:center;gap:6px;padding:0 14px;height:44px;
 .sig-badge.bad{color:var(--rd);border-color:var(--rd2)}
 .sig-badge.unk{color:var(--mt)}
 .conf-msg{max-height:55vh;overflow-y:auto}
+/* image diff */
+.img-diff{padding:10px 12px;border-bottom:1px solid var(--bd)}
+.img-diff-bar{display:flex;align-items:center;gap:10px;margin-bottom:8px;font-size:11px;color:var(--mt)}
+.img-sbs{display:flex;gap:12px;flex-wrap:wrap}
+.img-sbs figure{flex:1;min-width:160px;margin:0}
+.img-diff figcaption{font-size:11px;color:var(--mt);margin-bottom:4px}
+.img-diff figcaption b.old{color:var(--rd)}.img-diff figcaption b.new{color:var(--gn)}
+.img-box{display:flex;align-items:center;justify-content:center;min-height:80px;border:1px solid var(--bd);border-radius:6px;padding:6px}
+.img-box img,.img-stack img{max-width:100%;max-height:60vh}
+.checker{background-color:#1b2027;background-image:linear-gradient(45deg,#2a313a 25%,transparent 25%,transparent 75%,#2a313a 75%),linear-gradient(45deg,#2a313a 25%,transparent 25%,transparent 75%,#2a313a 75%);
+  background-size:16px 16px;background-position:0 0,8px 8px}
+.img-missing{color:var(--mt);font-size:12px;font-style:italic}
+.img-diff .img-ov{display:none}
+.img-diff.ov .img-sbs{display:none}
+.img-diff.ov .img-ov{display:block}
+.img-stack{display:inline-grid;border:1px solid var(--bd);border-radius:6px;padding:6px}
+.img-stack img{grid-area:1/1}
+.img-ov input[type=range]{width:240px;vertical-align:middle}
 
 /* ═══ HISTORY TAB ═══ */
 .hist-left{display:flex;flex-direction:column;width:340px;flex-shrink:0;
@@ -1581,10 +1599,11 @@ function lineHtml(it){
 function renderDiff(cid, text, opts){
   opts=opts||{};
   const el=$(cid);
+  const img=opts.image?imageDiffHtml(opts.image):'';
   if(!text||!text.trim()){
     delete diffModels[cid]; delete lineSel[cid];
     el.classList.remove('line-selectable');
-    el.innerHTML='<div class="empty">변경사항 없음</div>';
+    el.innerHTML=img||'<div class="empty">변경사항 없음</div>';
     if(cid==='diffBody') paintLineSel(cid);
     return;
   }
@@ -1594,13 +1613,54 @@ function renderDiff(cid, text, opts){
   delete lineSel[cid]; lineSelAnchor=null;
   if(DOPT.word) markWordDiffs(model.items);
   const canStage=opts.hunk&&!DOPT.ws;
-  let html='';
+  let html=img;
   if(opts.hunk&&DOPT.ws) html+=`<div class="diff-note">공백 무시 중에는 hunk·줄 단위 stage를 사용할 수 없습니다</div>`;
   else if(canStage) html+=`<div class="diff-note hint">변경 줄을 클릭하면 줄 단위로 선택됩니다 (Shift+클릭: 범위 선택)</div>`;
   html+=DOPT.split?renderSplit(cid,model,opts,canStage):renderUnified(cid,model,opts,canStage);
   el.classList.toggle('line-selectable',canStage);
   el.innerHTML=html;
   if(cid==='diffBody') paintLineSel(cid);
+}
+
+// ─── Image diff ─────────────────────────────────────────────────────────────
+// Before/after side by side, or stacked with an opacity slider (overlay).
+// rev: '' = working tree, ':' = index, otherwise a revision (HEAD, <hash>^ …).
+const IMG_EXT=/\.(png|jpe?g|gif|webp|bmp|ico|svg|avif)$/i;
+const isImage=p=>IMG_EXT.test(p||'');
+function blobUrl(path,rev){
+  return apiQ('/api/blob?path='+encodeURIComponent(path)+'&rev='+encodeURIComponent(rev))+'&t='+Date.now();
+}
+function imageDiffHtml(im){
+  const o=blobUrl(im.path,im.oldRev), n=blobUrl(im.path,im.newRev);
+  const ov=localStorage.getItem('gez.imgmode')==='overlay';
+  const fig=(cls,label,url)=>`<figure><figcaption><b class="${cls}">${label}</b> <span class="img-dim"></span></figcaption>
+    <div class="img-box checker"><img src="${esc(url)}" alt="${label}" onload="imgLoaded(this)" onerror="imgMissing(this)"></div></figure>`;
+  return `<div class="img-diff${ov?' ov':''}">
+    <div class="img-diff-bar">
+      <span class="seg" role="group" aria-label="이미지 비교 방식">
+        <button class="${ov?'':'on'}" onclick="setImgMode(this,false)">나란히</button><button class="${ov?'on':''}" onclick="setImgMode(this,true)">오버레이</button>
+      </span>
+      <span class="img-ov">변경 전 <input type="range" min="0" max="100" value="50" oninput="this.closest('.img-diff').querySelector('.img-top').style.opacity=this.value/100"> 변경 후</span>
+    </div>
+    <div class="img-sbs">${fig('old','변경 전',o)}${fig('new','변경 후',n)}</div>
+    <div class="img-ov"><div class="img-stack checker">
+      <img src="${esc(o)}" alt="" onerror="this.style.visibility='hidden'">
+      <img class="img-top" src="${esc(n)}" alt="" style="opacity:.5" onerror="this.style.visibility='hidden'">
+    </div></div>
+  </div>`;
+}
+function setImgMode(btn,ov){
+  localStorage.setItem('gez.imgmode',ov?'overlay':'sbs');
+  const box=btn.closest('.img-diff');
+  box.classList.toggle('ov',ov);
+  box.querySelectorAll('.seg button').forEach((b,i)=>b.classList.toggle('on',(i===1)===ov));
+}
+function imgLoaded(img){
+  const dim=img.closest('figure').querySelector('.img-dim');
+  if(dim) dim.textContent=`${img.naturalWidth}×${img.naturalHeight}`;
+}
+function imgMissing(img){
+  img.closest('.img-box').innerHTML='<span class="img-missing">없음 (추가/삭제된 파일)</span>';
 }
 
 function hunkHdrHtml(cid,h,opts,canStage){
@@ -1812,7 +1872,9 @@ async function loadDiff(path, staged){
   const f=(staged?S.staged:S.unstaged).find(x=>x.path===path);
   const deleted=f&&(staged?f.xy[0]==='D':f.xy[1]==='D');
   $('diffOpenBtn').style.display=deleted?'none':'';
-  await showDiff('diffBody','/api/diff?path='+encodeURIComponent(path)+'&staged='+staged,{hunk:true,staged});
+  // image: staged = HEAD → index, unstaged = index → working tree
+  const image=isImage(path)?{path,oldRev:staged?'HEAD':':',newRev:staged?':':''}:null;
+  await showDiff('diffBody','/api/diff?path='+encodeURIComponent(path)+'&staged='+staged,{hunk:true,staged,image});
 }
 function clearDiff(){
   S.selFile=null;
@@ -1977,7 +2039,8 @@ function histFileCtx(e,path){
 async function selCommitFile(path, hash){
   S.selCommitFile=path; S.diffLang=detectLang(path); renderCommitFiles();
   $('histHdr').innerHTML=`<strong>${esc(basename(path))}</strong> <span style="color:var(--mt)">${esc(path)}</span>  <span style="color:var(--mt)">@</span> <span style="color:var(--ac);font-family:var(--mono)">${hash.slice(0,8)}</span>`;
-  await showDiff('histBody','/api/diff?hash='+encodeURIComponent(hash)+'&path='+encodeURIComponent(path),{});
+  const image=isImage(path)?{path,oldRev:hash+'^',newRev:hash}:null;
+  await showDiff('histBody','/api/diff?hash='+encodeURIComponent(hash)+'&path='+encodeURIComponent(path),{image});
 }
 
 async function cherryPickSelected(){
