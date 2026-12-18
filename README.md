@@ -2,9 +2,11 @@
 
 > **git을 대화형 인터페이스로 — 어느 폴더에서든, 여러 프로젝트를 한번에.**
 
-[![Go](https://img.shields.io/badge/Go-1.22+-00ADD8?style=flat-square&logo=go)](https://go.dev)
+[![Go](https://img.shields.io/badge/Go-1.24+-00ADD8?style=flat-square&logo=go)](https://go.dev)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey?style=flat-square)](#설치)
 [![License](https://img.shields.io/badge/license-MIT-blue?style=flat-square)](LICENSE)
+
+> 저장소 이름은 **gitez**, 설치되는 명령어는 **`gez`** 입니다.
 
 `gez`는 git을 더 빠르고 편하게 사용하기 위한 **브라우저 GUI + TUI + CLI 도구**입니다.
 `gez`를 실행하면 브라우저에 Git GUI가 자동으로 열립니다. GitKraken/SourceTree처럼 클릭으로 git 작업을 처리하고, 여러 프로젝트를 탭 없이 폴더 피커로 전환할 수 있습니다.
@@ -95,7 +97,7 @@ make release
 
 ### 요구사항
 
-- **Go 1.22+** (빌드 시)
+- **Go 1.24+** (빌드 시)
 - **Git 2.23+** (실행 시)
 
 ---
@@ -592,4 +594,4 @@ gez/
 
 ## 라이선스
 
-MIT
+[MIT](LICENSE)
