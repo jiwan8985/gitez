@@ -11,6 +11,14 @@ import (
 
 // Run executes a git command in the current directory and returns stdout (trimmed).
 func Run(args ...string) (string, error) {
+	out, err := RunRaw(args...)
+	return strings.TrimSpace(out), err
+}
+
+// RunRaw is Run without trimming leading whitespace, for output where it is
+// significant, such as `git status --short` (" M file" = unstaged change).
+// Only trailing newlines are removed.
+func RunRaw(args ...string) (string, error) {
 	c := exec.Command("git", args...)
 	var stdout, stderr bytes.Buffer
 	c.Stdout = &stdout
@@ -22,7 +30,7 @@ func Run(args ...string) (string, error) {
 		}
 		return "", fmt.Errorf("%s", msg)
 	}
-	return strings.TrimSpace(stdout.String()), nil
+	return strings.TrimRight(stdout.String(), "\r\n"), nil
 }
 
 // RunLive executes a git command with output piped directly to the terminal.
@@ -87,7 +95,7 @@ func RemoteBranches() []string {
 
 // StatusShort returns lines from `git status --short`.
 func StatusShort() []string {
-	out, err := Run("status", "--short")
+	out, err := RunRaw("-c", "core.quotePath=false", "status", "--short")
 	if err != nil || out == "" {
 		return nil
 	}
@@ -464,7 +472,7 @@ func CurrentBranchInDir(dir string) string {
 
 // StatusShortInDir returns lines from `git status --short` in the specified directory.
 func StatusShortInDir(dir string) []string {
-	out, err := RunInDir(dir, "status", "--short")
+	out, err := RunRaw("-C", dir, "-c", "core.quotePath=false", "status", "--short")
 	if err != nil || out == "" {
 		return nil
 	}

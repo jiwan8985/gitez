@@ -141,6 +141,51 @@ func (g gitCtx) run(args ...string) (string, error) {
 	return strings.TrimSpace(stdout.String()), nil
 }
 
+// runRaw is run without trimming: stdout is returned exactly as git wrote it.
+func (g gitCtx) runRaw(args ...string) (string, error) {
+	all := append([]string{"-C", g.dir}, args...)
+	c := exec.Command("git", all...)
+	var stdout, stderr bytes.Buffer
+	c.Stdout = &stdout
+	c.Stderr = &stderr
+	if err := c.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return "", fmt.Errorf("%s", msg)
+	}
+	return stdout.String(), nil
+}
+
+// parsePorcelainZ parses `git status --porcelain=v1 -z` output.
+// Entries are NUL-terminated "XY path"; a rename or copy is followed by one
+// more NUL-terminated field holding the original path. With -z, paths are
+// never quoted or escaped, so spaces and non-ASCII (e.g. Korean) names are exact.
+func parsePorcelainZ(out string) (staged, unstaged []fileStatus) {
+	fields := strings.Split(out, "\x00")
+	for i := 0; i < len(fields); i++ {
+		e := fields[i]
+		if len(e) < 4 {
+			continue
+		}
+		xy, path := e[:2], e[3:]
+		x, y := xy[0], xy[1]
+		oldPath := ""
+		if (x == 'R' || x == 'C') && i+1 < len(fields) {
+			i++
+			oldPath = fields[i]
+		}
+		if x != ' ' && x != '?' {
+			staged = append(staged, fileStatus{XY: xy, Path: path, OldPath: oldPath})
+		}
+		if y != ' ' {
+			unstaged = append(unstaged, fileStatus{XY: xy, Path: path})
+		}
+	}
+	return staged, unstaged
+}
+
 // startJob runs a git command as a streaming job.
 func (g gitCtx) startJob(args ...string) *Job {
 	j := newJob()
@@ -385,28 +430,8 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var staged, unstaged []fileStatus
-	if out, _ := g.run("status", "--porcelain=v1"); out != "" {
-		for _, line := range strings.Split(out, "\n") {
-			if len(line) < 3 {
-				continue
-			}
-			xy := line[:2]
-			path := line[3:]
-			oldPath := ""
-			if strings.Contains(path, " -> ") {
-				parts := strings.SplitN(path, " -> ", 2)
-				oldPath = strings.Trim(parts[0], "\"")
-				path = strings.Trim(parts[1], "\"")
-			}
-			path = strings.Trim(path, "\"")
-			x, y := xy[0], xy[1]
-			if x != ' ' && x != '?' {
-				staged = append(staged, fileStatus{XY: xy, Path: path, OldPath: oldPath})
-			}
-			if y != ' ' {
-				unstaged = append(unstaged, fileStatus{XY: xy, Path: path})
-			}
-		}
+	if out, err := g.runRaw("status", "--porcelain=v1", "-z"); err == nil {
+		staged, unstaged = parsePorcelainZ(out)
 	}
 	if staged == nil {
 		staged = []fileStatus{}
