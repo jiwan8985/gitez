@@ -1353,7 +1353,9 @@ func (s *Server) handleStageHunk(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 400, "patch required")
 		return
 	}
-	args := []string{"-C", g.dir, "apply", "--cached"}
+	// --recount: trust the hunk bodies, not their header counts (line-level
+	// patches built in the browser recompute ranges; this keeps apply robust).
+	args := []string{"-C", g.dir, "apply", "--cached", "--recount"}
 	if body.Unstage {
 		args = append(args, "--reverse")
 	}

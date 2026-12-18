@@ -189,7 +189,14 @@ header{display:flex;align-items:center;gap:6px;padding:0 14px;height:44px;
 .diff-opts label:hover{color:var(--tx)}
 .diff-opts input{margin:0}
 .diff-note{padding:5px 12px;font-size:11px;color:var(--yw,#d29922);background:var(--sf2);border-bottom:1px solid var(--bd)}
+.diff-note.hint{color:var(--mt)}
 .wd-add{background:rgba(46,160,67,.45);border-radius:2px}
+.line-selectable [data-li]{cursor:pointer}
+.line-selectable [data-li]:hover .ln{filter:brightness(1.4)}
+.diff-line.line-sel,.sd-cell.line-sel{box-shadow:inset 3px 0 0 var(--ac);filter:brightness(1.35)}
+.line-sel-bar:empty{display:none}
+.line-sel-bar{display:flex;align-items:center;gap:8px;padding:4px 10px;font-size:12px;
+  background:var(--sf3);border-bottom:1px solid var(--bd);color:var(--tx)}
 .seg{display:inline-flex;border:1px solid var(--bd);border-radius:5px;overflow:hidden}
 .seg button{background:none;border:none;color:var(--mt);font-size:11px;padding:2px 8px;cursor:pointer}
 .seg button+button{border-left:1px solid var(--bd)}
@@ -620,7 +627,8 @@ select.graph-fi{cursor:pointer}
         <span class="diff-opts"></span>
         <span id="diff-staged-label" style="font-size:11px;color:var(--mt)"></span>
       </div>
-      <div class="diff-body" id="diffBody"></div>
+      <div class="line-sel-bar" id="lineSelBar"></div>
+      <div class="diff-body" id="diffBody" onclick="onDiffLineClick(event,'diffBody')"></div>
     </div>
     <div class="commit-col" id="commitCol">
       <div class="sec-hdr"><span>Commit</span></div>
@@ -1513,16 +1521,26 @@ function lineHtml(it){
 function renderDiff(cid, text, opts){
   opts=opts||{};
   const el=$(cid);
-  if(!text||!text.trim()){ delete diffModels[cid]; el.innerHTML='<div class="empty">변경사항 없음</div>'; return; }
+  if(!text||!text.trim()){
+    delete diffModels[cid]; delete lineSel[cid];
+    el.classList.remove('line-selectable');
+    el.innerHTML='<div class="empty">변경사항 없음</div>';
+    if(cid==='diffBody') paintLineSel(cid);
+    return;
+  }
   const model=parseDiff(text, opts.lang||S.diffLang||'');
   model.opts=opts; model.text=text;
   diffModels[cid]=model;
+  delete lineSel[cid]; lineSelAnchor=null;
   if(DOPT.word) markWordDiffs(model.items);
   const canStage=opts.hunk&&!DOPT.ws;
   let html='';
-  if(opts.hunk&&DOPT.ws) html+=`<div class="diff-note">공백 무시 중에는 hunk 단위 stage를 사용할 수 없습니다</div>`;
+  if(opts.hunk&&DOPT.ws) html+=`<div class="diff-note">공백 무시 중에는 hunk·줄 단위 stage를 사용할 수 없습니다</div>`;
+  else if(canStage) html+=`<div class="diff-note hint">변경 줄을 클릭하면 줄 단위로 선택됩니다 (Shift+클릭: 범위 선택)</div>`;
   html+=DOPT.split?renderSplit(cid,model,opts,canStage):renderUnified(cid,model,opts,canStage);
+  el.classList.toggle('line-selectable',canStage);
   el.innerHTML=html;
+  if(cid==='diffBody') paintLineSel(cid);
 }
 
 function hunkHdrHtml(cid,h,opts,canStage){
@@ -1587,6 +1605,126 @@ function renderSplit(cid,model,opts,canStage){
 }
 
 function hunkPatch(h){ return h.fh+h.header+'\n'+h.lines.join('\n')+'\n'; }
+
+// ─── Line-level staging ─────────────────────────────────────────────────────
+// Build a patch containing only the selected changed lines.
+//   sel: Map(hunkIdx -> Set(lineIdx)) · reverse: false = stage (apply to index),
+//   true = unstage (reverse-apply a diff of the index).
+// The side the patch applies to (old when staging, new when unstaging) keeps its
+// content: an unselected change on that side becomes context, the other
+// unselected changes are dropped. Its header range is therefore unchanged and
+// only the other side's range is recomputed.
+function buildLinePatch(model, sel, reverse){
+  const keepMark=reverse?'+':'-', dropMark=reverse?'-':'+';
+  let out='', fh=null, delta=0;
+  for(const h of model.hunks){
+    const chosen=sel.get(h.idx);
+    if(!chosen||!chosen.size) continue;
+    const m=h.header.match(/^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$/);
+    if(!m) continue;
+    const lines=[]; let prevKept=false, changes=0;
+    h.lines.forEach((ln,li)=>{
+      const c=ln[0];
+      if(c==='\\'){ if(prevKept) lines.push(ln); return; }
+      if(c==='+'||c==='-'){
+        if(chosen.has(li)){ lines.push(ln); changes++; prevKept=true; }
+        else if(c===keepMark){ lines.push(' '+ln.slice(1)); prevKept=true; }
+        else prevKept=false; // c===dropMark
+        return;
+      }
+      lines.push(ln); prevKept=true;
+    });
+    if(!changes) continue;
+    fixNoEol(lines, reverse);
+    let oldN=0, newN=0;
+    for(const ln of lines){ if(ln[0]===' ') {oldN++;newN++;} else if(ln[0]==='-') oldN++; else if(ln[0]==='+') newN++; }
+    // base = side the patch is applied to; other side start shifts by earlier hunks' delta
+    const baseStart=+(reverse?m[3]:m[1]), baseN=reverse?newN:oldN, otherN=reverse?oldN:newN;
+    const first=baseN>0?baseStart:baseStart+1;
+    const otherStart=otherN>0?first+delta:first+delta-1;
+    const [oS,oN,nS,nN]=reverse?[otherStart,oldN,baseStart,newN]:[baseStart,oldN,otherStart,newN];
+    delta+=otherN-baseN;
+    if(fh===null){ fh=h.fh; out+=fh; }
+    out+=`@@ -${oS},${oN} +${nS},${nN} @@${m[5]}\n`+lines.join('\n')+'\n';
+  }
+  return out;
+}
+
+// "\ No newline at end of file" says the line before it is the last of its side.
+// Once only some lines are kept, such a line can be followed by more lines of
+// the same side; it then needs its newline back on that side. The side the
+// patch applies to never has this problem (its lines stay in file order), so:
+//   a changed line keeps its newline by dropping the marker;
+//   a context line (shared by both sides) becomes a -/+ pair so that only the
+//   other side gains the newline.
+function fixNoEol(lines, reverse){
+  const sides=c=>c===' '?3:c==='-'?1:c==='+'?2:0; // bit 1 = old, bit 2 = new
+  for(let i=lines.length-1;i>0;i--){
+    if(lines[i][0]!=='\\') continue;
+    const p=lines[i-1];
+    let later=0;
+    for(let k=i+1;k<lines.length;k++) later|=sides(lines[k][0]);
+    if(!(sides(p[0])&later)) continue;
+    if(p[0]!==' '){ lines.splice(i,1); continue; }
+    const t=p.slice(1);
+    // keep the marker on the base side (old when staging, new when unstaging)
+    lines.splice(i-1,2,...(reverse?['-'+t,'+'+t,lines[i]]:['-'+t,lines[i],'+'+t]));
+  }
+}
+
+const lineSel={}; // cid -> Map(hunkIdx -> Set(lineIdx))
+let lineSelAnchor=null; // {cid,h,li} for shift-click ranges
+
+function selectableModel(cid){
+  const m=diffModels[cid];
+  return m&&m.opts.hunk&&!DOPT.ws?m:null;
+}
+function onDiffLineClick(e, cid){
+  const el=e.target.closest('[data-li]');
+  if(!el||!selectableModel(cid)) return;
+  if(String(window.getSelection())) return; // user is selecting text to copy
+  const h=+el.dataset.h, li=+el.dataset.li;
+  const sel=lineSel[cid]||(lineSel[cid]=new Map());
+  const set=sel.get(h)||new Set();
+  if(e.shiftKey&&lineSelAnchor&&lineSelAnchor.cid===cid&&lineSelAnchor.h===h){
+    const hunk=diffModels[cid].hunks[h];
+    const [a,b]=[Math.min(lineSelAnchor.li,li),Math.max(lineSelAnchor.li,li)];
+    for(let i=a;i<=b;i++) if(hunk.lines[i][0]==='+'||hunk.lines[i][0]==='-') set.add(i);
+  }else{
+    set.has(li)?set.delete(li):set.add(li);
+    lineSelAnchor={cid,h,li};
+  }
+  set.size?sel.set(h,set):sel.delete(h);
+  paintLineSel(cid);
+}
+function lineSelCount(cid){ let n=0; (lineSel[cid]||new Map()).forEach(s=>n+=s.size); return n; }
+function paintLineSel(cid){
+  const sel=lineSel[cid]||new Map();
+  $(cid).querySelectorAll('[data-li]').forEach(el=>{
+    const s=sel.get(+el.dataset.h);
+    el.classList.toggle('line-sel',!!s&&s.has(+el.dataset.li));
+  });
+  const bar=$('lineSelBar'); if(!bar||cid!=='diffBody') return;
+  const n=lineSelCount(cid), m=diffModels[cid];
+  bar.innerHTML=n?`<span>${n}줄 선택</span>
+    <button class="ibt ${m.opts.staged?'un':'st'}" onclick="applyLines('diffBody')">${m.opts.staged?'↓ 선택 줄 Unstage':'+ 선택 줄 Stage'}</button>
+    <button class="ibt" onclick="clearLineSel('diffBody')" title="선택 해제">✕</button>`:'';
+}
+function clearLineSel(cid){ delete lineSel[cid]; lineSelAnchor=null; paintLineSel(cid); }
+async function applyLines(cid){
+  const m=selectableModel(cid), sel=lineSel[cid];
+  if(!m||!sel||!sel.size) return;
+  const patch=buildLinePatch(m,sel,!!m.opts.staged);
+  if(!patch){toast('선택한 변경 줄이 없습니다','err');return;}
+  try{
+    await postApi('/api/stage/hunk',{patch,unstage:!!m.opts.staged});
+    const n=lineSelCount(cid);
+    clearLineSel(cid);
+    await refresh();
+    toast(`${n}줄 ${m.opts.staged?'언스테이지':'스테이지'}됨`,'ok');
+    if(S.selFile) await loadDiff(S.selFile,S.selStaged);
+  }catch(ex){toast('줄 단위 적용 오류: '+ex.message,'err');}
+}
 
 async function applyHunk(cid, idx, unstage){
   const m=diffModels[cid], h=m&&m.hunks[idx];
@@ -2309,7 +2447,6 @@ async function loadCommitTemplate(){
     }
   }catch(e){}
 }
-
 // ─── Job modal ────────────────────────────────────────────────────────────────
 async function jobModal(title, endpoint, body){
   jobDone=false;
