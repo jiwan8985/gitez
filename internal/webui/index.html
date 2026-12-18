@@ -2544,7 +2544,7 @@ document.addEventListener('keydown', e=>{
   }
   if((e.ctrlKey||e.metaKey)&&e.key==='r'){e.preventDefault();refresh();}
   if((e.ctrlKey||e.metaKey)&&e.key==='Enter'){
-    const at=$('.tab.active');
+    const at=document.querySelector('.tab.active');
     if(at&&at.id==='tab-changes') doCommit();
   }
   // j/k navigation for commit list
