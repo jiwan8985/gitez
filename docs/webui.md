@@ -87,20 +87,50 @@ Web GUI는 git 명령과 등록된 빌드 스크립트를 실행할 수 있으�
 |------|------|
 | Stage / Unstage | 스테이지 토글 |
 | Discard ⚠ | 변경사항 폐기 |
+| 에디터로 열기 / 기본 앱으로 열기 / 폴더 열기 | 작업 트리 파일 열기 (아래 "에디터 연동") |
+| .gitignore에 추가 | untracked 파일만: 이 파일(`/경로`) · 확장자(`*.log`) · 상위 폴더(`/dir/`) |
 | Blame | 줄별 작성자 보기 |
 | File History | 파일별 커밋 히스토리 |
-| Restore to HEAD | HEAD 상태로 복원 |
 
-**커밋 옵션**
-- `Auto-Stage + Commit` 버튼: unstaged 파일을 자동으로 stage 후 커밋
-- `Amend last` 체크박스: 마지막 커밋 수정
-- `Ctrl+Enter`: 빠른 커밋
+**diff 보기**
+- `공백 무시` · `단어 강조` · `Unified / Split` 전환 (설정은 브라우저에 저장)
+- **줄 단위 stage**: 변경 줄(+/-)을 클릭해 선택, `Shift+클릭`으로 범위 선택 → 상단 `+ 선택 줄 Stage` (staged diff에서는 `↓ 선택 줄 Unstage`). hunk 전체는 hunk 헤더의 버튼
+- 공백 무시 중에는 hunk·줄 단위 stage를 쓸 수 없습니다 (`-w` diff는 patch로 되돌려 적용할 수 없음)
+- **이미지 diff**: png·jpg·gif·webp·svg 등은 변경 전/후를 `나란히` 또는 `오버레이`(투명도 슬라이더)로 비교
+
+**커밋 폼**
+
+| 요소 | 동작 |
+|------|------|
+| 🕘 | 최근 커밋 메시지 30개 중 골라 재사용 |
+| 📋 | `commit.template`(또는 `~/.gitmessage`) 내용 삽입 — `#` 주석 줄 제외. 템플릿이 있을 때만 표시 |
+| 👥 | 공동 작성자 선택 → 메시지 끝에 `Co-authored-by: 이름 <이메일>` 추가. 목록에 없으면 `Name <email>` 입력 후 Enter |
+| 린트 | 제목 50자 권장 / 72자 초과 오류, 제목·본문 사이 빈 줄, 제목 끝 마침표, 본문 72자 줄바꿈, Conventional Commits 형식(`type(scope): 설명`) — 최근 커밋 대부분이 Conventional이면 형식을 지키지 않은 제목도 경고 |
+| Amend | 마지막 커밋 수정. 메시지가 비어 있으면 마지막 커밋 메시지를 불러옴 |
+| 🔏 서명 | 이번 커밋 서명 여부 (`-S` / `--no-gpg-sign`). 기본값은 `commit.gpgsign`, 서명 키가 없으면 비활성 |
+| ⚙ | 서명 설정: SSH / GPG, 키 선택(`~/.ssh/*.pub`, `gpg --list-secret-keys`), 자동 서명, 이 저장소/전역 |
+| `Ctrl+Enter` | 커밋 |
+
+staged 파일이 없으면 모든 변경을 stage한 뒤 커밋합니다.
+
+**커밋 전 검사** — 커밋 직전에 staged 내용을 검사해 아래가 있으면 확인을 받습니다.
+- 큰 파일: 기본 5 MB 이상 (`git config gez.largeFileThreshold 20m`으로 변경). Git LFS `track` 명령을 안내
+- 비밀정보: `.env`·`id_rsa`·`*.pem` 같은 파일명, 추가된 줄의 AWS·GitHub·GitLab·Slack·Google·Stripe·Anthropic·OpenAI 키, 개인 키, JWT, `password = "..."` 형태의 하드코딩. 미리보기는 앞 4글자만 보이게 가립니다
+- 의도한 값이면 그 줄에 `gez:allow-secret` 주석(또는 `pragma: allowlist secret`)을 달면 경고하지 않습니다
+
+**에디터 연동** — `에디터로 열기`가 쓰는 에디터 순서:
+1. `git config gez.editor "code --wait"` 처럼 지정한 명령 (`--global` 가능)
+2. 환경 변수 `GEZ_EDITOR`
+3. PATH에서 찾은 `code` · `cursor` · `codium` · `subl` · `zed` · `idea` · `goland`
+4. 없으면 OS 기본 앱 (`$EDITOR`는 터미널 에디터인 경우가 많아 쓰지 않음)
 
 ---
 
 ### History 탭
 
 커밋 로그, diff, cherry-pick, reset 등을 처리합니다.
+
+커밋 상세에는 서명 상태 배지가 표시됩니다: `✔ 서명 검증됨` · `✔ 서명됨 (신뢰 미확인)` · `⚠ 만료` · `✖ 잘못된 서명` · `🔏 서명됨 (검증 불가)` (SSH 서명은 `gpg.ssh.allowedSignersFile` 설정이 있어야 검증됩니다).
 
 **커밋 우클릭 메뉴**
 
@@ -366,7 +396,8 @@ gez vscode          # .vscode/tasks.json 생성
 | GET | `/api/status` | 브랜치, 파일 상태, ahead/behind |
 | GET | `/api/branches` | 로컬/원격 브랜치 목록 |
 | GET | `/api/commits` | 커밋 로그 (`?n=200`) |
-| GET | `/api/diff` | 파일 diff (`?path=`, `?staged=`) |
+| GET | `/api/diff` | 파일 diff (`?path=`, `?staged=`, `?hash=`, `?ws=1` 공백 무시) |
+| GET | `/api/blob` | 이미지 파일 내용 (`?path=`, `?rev=` 비움=작업 트리 / `:`=index / 리비전) |
 
 ### 파일 작업
 
@@ -375,19 +406,26 @@ gez vscode          # .vscode/tasks.json 생성
 | POST | `/api/stage` | 파일 stage (`{path}`) |
 | POST | `/api/unstage` | 파일 unstage |
 | POST | `/api/discard` | 변경사항 폐기 |
-| POST | `/api/stage/hunk` | hunk 단위 stage |
+| POST | `/api/stage/hunk` | hunk·줄 단위 stage (`{patch, unstage?}`) |
+| POST | `/api/gitignore` | `.gitignore`에 패턴 추가 (`{pattern}`) |
+| POST | `/api/open` | 파일 열기 (`{path, mode: editor\|system\|folder, line?}`) |
 
 ### 커밋 & 히스토리
 
 | 메서드 | 경로 | 설명 |
 |--------|------|------|
-| POST | `/api/commit` | 커밋 (`{message, all?}`) |
+| POST | `/api/commit` | 커밋 (`{message, amend?, sign?}`) |
+| GET | `/api/commit/check` | 커밋 전 검사: 큰 파일 · 비밀정보 |
+| GET | `/api/commit/messages` | 최근 커밋 메시지 |
+| GET | `/api/commit-template` | 커밋 템플릿 |
+| GET | `/api/authors` | 공동 작성자 후보 |
+| GET / POST | `/api/signing` | 서명 설정 조회 / 저장 (`{format, key, enabled, scope}`) |
 | POST | `/api/cherry-pick` | cherry-pick (`{hash}`) |
 | POST | `/api/revert` | revert (`{hash}`) |
 | POST | `/api/reset-to` | reset (`{hash, mode}`) |
 | POST | `/api/undo` | 마지막 작업 취소 |
 | POST | `/api/squash` | N개 커밋 합치기 (`{n, message}`) |
-| GET | `/api/commit/{hash}` | 커밋 상세 |
+| GET | `/api/commit/{hash}` | 커밋 상세 (서명 상태 `signature` 포함) |
 
 ### 브랜치
 

@@ -27,7 +27,7 @@
 |---|---|---|
 | CLI | 51개 명령 (commit, branch, rebase, bisect, worktree, submodule, sparse, flow, changelog, doctor …) | 비대화형 모드(`--yes`, `--json`) 일관성 |
 | TUI | stage · hunk stage · diff · log · 브랜치 전환, 마우스 클릭 | 충돌 해결, 검색, 테마 |
-| Web GUI | Changes / History / Branches / Graph / Tags / Stash / Commands / Workspace 탭, 폴더 브라우저, rebase·squash·clean 모달, blame, file log, `?` 단축키 도움말, **보안(토큰 인증·CSRF 방어 등) ✅** | 충돌 해결, 줄 단위 stage, 테마 |
+| Web GUI | Changes / History / Branches / Graph / Tags / Stash / Commands / Workspace 탭, 폴더 브라우저, rebase·squash·clean 모달, blame, file log, `?` 단축키 도움말, **보안(토큰 인증·CSRF 방어 등) ✅**, **줄 단위 stage · split/단어/이미지 diff · 커밋 보조(린트·서명·비밀정보 경고) ✅** | 충돌 해결, 테마 |
 | 워크스페이스 | `ws add/rm/rename/ls/status/pull/fetch/sync/foreach/go` | GUI에서 일괄 작업, 그룹/태그 |
 | 연동 | VSCode tasks.json, `gez pr` (PR URL 열기), 커스텀 명령 자동 감지 (Makefile·ps1·package.json) | GitHub/GitLab API, 에디터 확장 |
 | 배포 | `make release` 크로스 컴파일, `install.sh`(소스 빌드) | Releases 자동화, 패키지 매니저 |
@@ -182,24 +182,24 @@
 
 ### 5.1 Web GUI
 
-#### 변경사항 / 커밋
+#### 변경사항 / 커밋 — ✅ 완료 (2026-12-18)
 | 기능 | 우선 | 난이도 | 설명 |
 |---|---|---|---|
-| 줄 단위 stage/unstage | 🟢 P2 | M | diff에서 줄 선택 → 부분 stage (현재 hunk 단위) |
-| side-by-side diff | 🟢 P2 | M | unified / split 전환 |
-| 단어 단위 diff 하이라이트 | 🟢 P2 | S | `--word-diff` 기반 |
-| 구문 강조 | 🟢 P2 | M | 언어별 syntax highlight |
-| 이미지 diff | ⚪ P3 | M | 전/후 나란히, 오버레이 |
-| 공백 무시 토글 | 🟢 P2 | S | `-w` 옵션 |
-| 커밋 메시지 히스토리 | 🟢 P2 | S | 최근 메시지 재사용 |
-| 커밋 메시지 린트 | 🟢 P2 | S | 제목 길이, Conventional 형식 실시간 검사 |
-| 커밋 템플릿 / Co-author 추가 | 🟢 P2 | S | 공동 작성자 선택 |
-| amend 체크박스 | 🟢 P2 | S | 커밋 폼에서 바로 amend |
-| GPG/SSH 서명 커밋 표시 · 설정 | 🟢 P2 | M | 서명 상태 배지, 설정 마법사 |
-| `.gitignore`에 추가 (우클릭) | 🟢 P2 | S | 파일/확장자/폴더 단위 |
-| 파일 열기 (에디터 연동) | 🟢 P2 | S | `code`, `idea`, `$EDITOR` |
-| 대용량 파일 / LFS 경고 | ⚪ P3 | S | 커밋 전 크기 검사 |
-| 비밀정보 커밋 경고 | 🟢 P2 | M | `.env`, 키 패턴 감지 |
+| ✅ 줄 단위 stage/unstage | 🟢 P2 | M | diff에서 줄 클릭(Shift+클릭 범위) → 선택 줄만 stage/unstage |
+| ✅ side-by-side diff | 🟢 P2 | M | unified / split 전환 |
+| ✅ 단어 단위 diff 하이라이트 | 🟢 P2 | S | 바뀐 줄 쌍의 단어 단위 비교 (브라우저에서 계산) |
+| ✅ 구문 강조 | 🟢 P2 | M | 언어별 syntax highlight |
+| ✅ 이미지 diff | ⚪ P3 | M | 전/후 나란히, 오버레이(투명도 슬라이더) |
+| ✅ 공백 무시 토글 | 🟢 P2 | S | `-w` 옵션 |
+| ✅ 커밋 메시지 히스토리 | 🟢 P2 | S | 🕘 최근 메시지 30개 재사용 |
+| ✅ 커밋 메시지 린트 | 🟢 P2 | S | 제목 길이·빈 줄·Conventional 형식 실시간 검사 (저장소가 Conventional을 쓰면 자동 적용) |
+| ✅ 커밋 템플릿 / Co-author 추가 | 🟢 P2 | S | 📋 `commit.template` 삽입, 👥 `Co-authored-by` 트레일러 |
+| ✅ amend 체크박스 | 🟢 P2 | S | 체크 시 마지막 커밋 메시지를 불러와 수정 |
+| ✅ GPG/SSH 서명 커밋 표시 · 설정 | 🟢 P2 | M | History 상세 서명 배지, ⚙ 설정 모달, 커밋 폼 🔏 체크박스 |
+| ✅ `.gitignore`에 추가 (우클릭) | 🟢 P2 | S | untracked 파일/확장자/폴더 단위 |
+| ✅ 파일 열기 (에디터 연동) | 🟢 P2 | S | `gez.editor` → `$GEZ_EDITOR` → PATH의 `code`·`idea` 등 → 기본 앱 |
+| ✅ 대용량 파일 / LFS 경고 | ⚪ P3 | S | 커밋 전 staged 크기 검사 (기본 5 MB, `gez.largeFileThreshold`) |
+| ✅ 비밀정보 커밋 경고 | 🟢 P2 | M | `.env`·키 파일명, AWS·GitHub·Slack·API 키·개인 키 패턴 감지 |
 
 #### 충돌 해결
 | 기능 | 우선 | 난이도 | 설명 |
@@ -395,6 +395,28 @@
 보류: 바이너리 설치 우선 README(3.2 이후), GitHub About(웹에서 직접 입력)
 
 > CI/CD · GitHub Actions 항목(3.2 GoReleaser·release.yml, 4.2 CI)은 GitHub Pro 전환 후 진행 예정.
+
+### 2026-12-18 — 5.1 Web GUI 변경사항 / 커밋 (develop)
+
+| 커밋 | 내용 |
+|---|---|
+| `3e937ff` | diff 공백 무시 토글, 단어 단위 하이라이트 |
+| `cbe2b60` | side-by-side(split) diff |
+| `82352b1` | 줄 단위 stage/unstage |
+| `96565c5` | fix: `Ctrl+Enter` 커밋 단축키가 동작하지 않던 문제 |
+| `ef2c9d4` | fix: 우클릭 메뉴에 파일·브랜치 이름이 HTML로 해석되던 문제(XSS) |
+| `4f0cd2d` | 커밋 메시지 히스토리 · 템플릿 · Co-author · 실시간 린트 · amend 메시지 불러오기 |
+| `e9947e9` | 커밋 서명(GPG/SSH) 상태 배지 · 설정 |
+| `522f898` | 커밋 전 큰 파일 · 비밀정보 경고 |
+| `ee12255` | 파일 우클릭: 에디터로 열기 · `.gitignore`에 추가 |
+| `2f3aa73` | 이미지 diff (나란히 / 오버레이) |
+
+- 줄 단위 stage: 브라우저에서 선택 줄만 담은 patch를 만들어 `git apply --cached --recount`. 파일 끝 개행 없음(`\ No newline`) 경계 처리 포함, 실제 git으로 무작위 150회 검증
+- 커밋 폼: 🕘 최근 메시지, 📋 템플릿, 👥 Co-author, 실시간 린트, Amend 시 마지막 메시지 불러오기, 🔏 서명 체크박스 + ⚙ 서명 설정(SSH/GPG, 저장소/전역)
+- 커밋 전 검사(`/api/commit/check`): 큰 파일(LFS 안내), 비밀정보 패턴 → 확인 대화상자. 줄에 `gez:allow-secret` 주석으로 예외
+- 파일 우클릭: 에디터/기본 앱/폴더 열기, `.gitignore`에 추가 (파일·확장자·폴더)
+- 이미지 diff: `/api/blob` (이미지 확장자만, `sandbox` CSP로 SVG 스크립트 차단)
+- 테스트: `internal/webui/commitassist_test.go`
 
 ### 남은 기술 부채
 - [ ] `internal/webui/server.go` gofmt 미적용 (이번 작업 이전부터, 별도 커밋으로 정리 필요)
