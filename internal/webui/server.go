@@ -353,6 +353,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/commit-template", s.handleCommitTemplate)
 	mux.HandleFunc("GET /api/commit/messages", s.handleCommitMessages)
 	mux.HandleFunc("GET /api/authors", s.handleAuthors)
+	mux.HandleFunc("GET /api/signing", s.handleSigningGet)
+	mux.HandleFunc("POST /api/signing", s.handleSigningSet)
 	mux.HandleFunc("POST /api/undo", s.handleUndo)
 	mux.HandleFunc("GET /api/workspace", s.handleWorkspace)
 	mux.HandleFunc("POST /api/stage/hunk", s.handleStageHunk)
@@ -689,10 +691,18 @@ func (s *Server) handleCommit(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Message string `json:"message"`
 		Amend   bool   `json:"amend"`
+		Sign    *bool  `json:"sign"` // nil: follow commit.gpgsign
 	}
 	json.NewDecoder(r.Body).Decode(&body)
 
 	args := []string{"commit"}
+	if body.Sign != nil {
+		if *body.Sign {
+			args = append(args, "-S")
+		} else {
+			args = append(args, "--no-gpg-sign")
+		}
+	}
 	if body.Amend {
 		args = append(args, "--amend")
 		if body.Message != "" {
@@ -1518,6 +1528,7 @@ func (s *Server) handleCommitDetail(w http.ResponseWriter, r *http.Request) {
 		"email":   strings.TrimSpace(email),
 		"date":    strings.TrimSpace(date),
 		"stats":   strings.TrimSpace(stats),
+		"signature": g.signatureInfo(hash),
 	})
 }
 

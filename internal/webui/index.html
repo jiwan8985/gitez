@@ -242,6 +242,12 @@ header{display:flex;align-items:center;gap:6px;padding:0 14px;height:44px;
 .cm-lint{display:flex;flex-direction:column;gap:2px;margin-top:4px}
 .cm-lint div{font-size:11px;line-height:1.35}
 .cm-lint .warn{color:var(--yw)}.cm-lint .err{color:var(--rd)}.cm-lint .ok{color:var(--gn)}
+#signLbl.off{opacity:.45}
+.sig-badge{font-size:11px;padding:1px 7px;border-radius:10px;border:1px solid var(--bd);white-space:nowrap}
+.sig-badge.good{color:var(--gn);border-color:var(--gn2)}
+.sig-badge.warn{color:var(--yw);border-color:var(--yw)}
+.sig-badge.bad{color:var(--rd);border-color:var(--rd2)}
+.sig-badge.unk{color:var(--mt)}
 
 /* ═══ HISTORY TAB ═══ */
 .hist-left{display:flex;flex-direction:column;width:340px;flex-shrink:0;
@@ -665,7 +671,9 @@ select.graph-fi{cursor:pointer}
       <div class="commit-footer">
         <div class="commit-opts">
           <label title="마지막 커밋에 합치기 (git commit --amend)"><input type="checkbox" id="amendCheck" onchange="onAmendToggle()"> Amend</label>
+          <label id="signLbl" title="서명 커밋 (git commit -S)"><input type="checkbox" id="signCheck"> 🔏 서명</label>
           <div class="spacer"></div>
+          <button class="mini-btn" onclick="showSigningModal()" title="커밋 서명 설정 (GPG / SSH)">⚙</button>
         </div>
         <button class="btn success" onclick="doCommit()" style="width:100%;justify-content:center">
           ✓ Commit Changes
@@ -692,6 +700,7 @@ select.graph-fi{cursor:pointer}
           <div class="cd-top">
             <span class="cd-hash" id="cd-hash"></span>
             <span class="cd-sub" id="cd-sub"></span>
+            <span id="cd-sig"></span>
             <div class="spacer"></div>
             <button class="btn" onclick="cherryPickSelected()" title="현재 브랜치에 cherry-pick">🍒 Cherry-pick</button>
             <button class="btn" onclick="doRevert()" title="revert 커밋 생성">↩ Revert</button>
@@ -1027,6 +1036,33 @@ select.graph-fi{cursor:pointer}
 </div>
 
 <!-- Custom Confirm / Prompt -->
+<!-- Commit signing settings -->
+<div class="overlay" id="ov-signing" onclick="if(event.target===this)closeSigningModal()">
+  <div class="modal">
+    <h3>🔏 커밋 서명 설정</h3>
+    <div class="mn" id="sg-status"></div>
+    <span class="ml">서명 방식</span>
+    <div class="radio-grp" style="flex-direction:row;gap:14px">
+      <label class="radio-opt"><input type="radio" name="sg-format" value="ssh" onchange="renderSigningKeys()"><span class="ro-label"><span class="ro-title">SSH 키</span><div class="ro-desc">gpg.format=ssh · 간편</div></span></label>
+      <label class="radio-opt"><input type="radio" name="sg-format" value="openpgp" onchange="renderSigningKeys()"><span class="ro-label"><span class="ro-title">GPG 키</span><div class="ro-desc">gpg.format=openpgp</div></span></label>
+    </div>
+    <span class="ml">서명 키 (user.signingkey)</span>
+    <select id="sg-keysel" onchange="if(this.value)$('sg-key').value=this.value"></select>
+    <input id="sg-key" placeholder="키 경로 또는 키 ID" autocomplete="off">
+    <div class="mn" id="sg-hint"></div>
+    <label class="radio-opt" style="margin-bottom:10px"><input type="checkbox" id="sg-enabled"><span class="ro-label"><span class="ro-title">모든 커밋에 자동 서명</span><div class="ro-desc">commit.gpgsign=true · 커밋 폼의 🔏 체크박스 기본값</div></span></label>
+    <span class="ml">적용 범위</span>
+    <div class="radio-grp" style="flex-direction:row;gap:14px">
+      <label class="radio-opt"><input type="radio" name="sg-scope" value="local" checked><span class="ro-label"><span class="ro-title">이 저장소만</span><div class="ro-desc">git config --local</div></span></label>
+      <label class="radio-opt"><input type="radio" name="sg-scope" value="global"><span class="ro-label"><span class="ro-title">전역</span><div class="ro-desc">git config --global</div></span></label>
+    </div>
+    <div class="modal-btns">
+      <button class="btn" onclick="closeSigningModal()">취소</button>
+      <button class="btn primary" onclick="saveSigning()">저장</button>
+    </div>
+  </div>
+</div>
+
 <div id="conf-overlay">
   <div class="conf-box">
     <div class="conf-title" id="conf-title"></div>
@@ -1265,7 +1301,7 @@ async function init(){
   loadHistory();
   loadBranches();
   loadCommands();
-  loadCommitTemplate(); detectConventional();
+  loadCommitTemplate(); loadSigning(); detectConventional();
   startAR();
   initResize($('rh-changes'), $('fileCol'), 160, 420);
   initResize($('rh-hist'),    $('histLeft'), 200, 560);
@@ -1876,6 +1912,7 @@ async function selectCommit(hash){
     const body=lines.slice(1).join('\n').trim();
     $('cd-sub').textContent=subject;
     $('cd-meta').textContent=`${d.author} <${d.email}>  ·  ${d.date}  ·  ${hash}`;
+    $('cd-sig').innerHTML=sigBadge(d.signature);
     if(body){
       $('cd-body').textContent=body;
       $('cd-body').style.display='block';
@@ -1884,6 +1921,7 @@ async function selectCommit(hash){
     }
   }catch(e){
     $('cd-meta').textContent=c?`${c.author}  ·  ${c.date}  ·  ${hash}`:'';
+    $('cd-sig').innerHTML='';
     $('cd-body').style.display='none';
   }
 
@@ -2389,9 +2427,13 @@ async function doCommit(){
   if(!amend&&!msg){toast('커밋 메시지를 입력해주세요','err');return;}
   if(!amend&&S.staged.length===0&&S.unstaged.length>0)await postApi('/api/stage',{all:true});
   try{
-    await postApi('/api/commit',{message:msg,amend});
+    const body={message:msg,amend};
+    // send sign only when the checkbox differs from commit.gpgsign
+    const sc=$('signCheck');
+    if(S.signing&&!sc.disabled&&sc.checked!==!!S.signing.enabled) body.sign=sc.checked;
+    await postApi('/api/commit',body);
     $('commitMsg').value=''; $('amendCheck').checked=false; S.amendMsg=null;
-    S.cmHistory=null; onCmInput();
+    S.cmHistory=null; onCmInput(); resetSignCheck();
     await refresh(); loadHistory(); toast('커밋 완료!','ok');
   }catch(e){toast(e.message,'err');}
 }
@@ -2594,6 +2636,70 @@ async function detectConventional(){
   onCmInput();
 }
 
+// ── Commit signing ───────────────────────────────────────────────────────────
+async function loadSigning(){
+  try{ S.signing=await api('/api/signing'); }catch(e){ S.signing=null; }
+  resetSignCheck();
+}
+function resetSignCheck(){
+  const sc=$('signCheck'), lbl=$('signLbl'), sg=S.signing;
+  const ready=!!(sg&&sg.key);
+  sc.disabled=!ready; sc.checked=ready&&sg.enabled;
+  lbl.classList.toggle('off',!ready);
+  lbl.title=ready?`서명 커밋 (git commit -S) · ${sg.format==='ssh'?'SSH':'GPG'} 키 ${sg.key}`:'서명 키가 설정되지 않았습니다 — ⚙에서 설정';
+}
+function showSigningModal(){
+  const sg=S.signing||{format:'ssh',key:'',enabled:false,ssh_keys:[],gpg_keys:[]};
+  document.querySelector(`input[name="sg-format"][value="${sg.format==='openpgp'?'openpgp':'ssh'}"]`).checked=true;
+  $('sg-key').value=sg.key||'';
+  $('sg-enabled').checked=!!sg.enabled;
+  document.querySelector('input[name="sg-scope"][value="local"]').checked=true;
+  $('sg-status').textContent=sg.key
+    ?`현재: ${sg.format==='ssh'?'SSH':sg.format==='x509'?'X.509':'GPG'} 서명 · 키 ${sg.key} · 자동 서명 ${sg.enabled?'켜짐':'꺼짐'}`
+    :'현재 서명 키가 설정되어 있지 않습니다.';
+  renderSigningKeys();
+  $('ov-signing').classList.add('show');
+}
+function closeSigningModal(){ $('ov-signing').classList.remove('show'); }
+function renderSigningKeys(){
+  const sg=S.signing||{ssh_keys:[],gpg_keys:[]};
+  const fmt=document.querySelector('input[name="sg-format"]:checked').value;
+  const keys=fmt==='ssh'?sg.ssh_keys:sg.gpg_keys;
+  $('sg-keysel').innerHTML=`<option value="">${keys.length?'— 키 선택 —':'찾은 키 없음 — 아래에 직접 입력'}</option>`+
+    keys.map(k=>`<option value="${esc(k.id)}"${k.id===$('sg-key').value?' selected':''}>${esc(k.label)}</option>`).join('');
+  $('sg-hint').textContent=fmt==='ssh'
+    ?'공개 키 파일 경로(~/.ssh/id_ed25519.pub). 키가 없다면: ssh-keygen -t ed25519. 서명 검증 표시는 gpg.ssh.allowedSignersFile 설정이 있어야 "검증됨"으로 나옵니다. GitHub에는 같은 키를 Signing Key로 등록하세요.'
+    :(sg.gpg_available?'GPG 비밀 키 ID. 키가 없다면: gpg --full-generate-key':'gpg가 설치되어 있지 않습니다. GPG 서명에는 gpg가 필요합니다.');
+}
+async function saveSigning(){
+  const body={
+    format:document.querySelector('input[name="sg-format"]:checked').value,
+    key:$('sg-key').value.trim(),
+    enabled:$('sg-enabled').checked,
+    scope:document.querySelector('input[name="sg-scope"]:checked').value,
+  };
+  try{
+    await postApi('/api/signing',body);
+    closeSigningModal(); await loadSigning();
+    toast('서명 설정 저장됨 ('+(body.scope==='global'?'전역':'이 저장소')+')','ok');
+  }catch(e){ toast(e.message,'err'); }
+}
+function sigBadge(sig){
+  if(!sig||sig.status==='N') return '';
+  const who=sig.signer?' · '+sig.signer:'';
+  const M={
+    G:['good','✔ 서명 검증됨',''],
+    U:['good','✔ 서명됨 (신뢰 미확인)',''],
+    X:['warn','⚠ 서명 만료',''],
+    Y:['warn','⚠ 서명 키 만료',''],
+    R:['bad','✖ 폐기된 키로 서명',''],
+    B:['bad','✖ 잘못된 서명','서명이 커밋 내용과 맞지 않습니다'],
+    E:['unk','🔏 서명됨 (검증 불가)','서명을 검증할 공개 키가 없습니다'],
+    S:['unk','🔏 서명됨 (검증 불가)','SSH 서명 검증에는 gpg.ssh.allowedSignersFile 설정이 필요합니다'],
+  }[sig.status]||['unk','🔏 서명됨',''];
+  return `<span class="sig-badge ${M[0]}" title="${esc((M[2]?M[2]+'\n':'')+(sig.key?'키: '+sig.key:''))}">${esc(M[1]+who)}</span>`;
+}
+
 // ─── Job modal ────────────────────────────────────────────────────────────────
 async function jobModal(title, endpoint, body){
   jobDone=false;
@@ -2686,7 +2792,7 @@ document.addEventListener('keydown', e=>{
     $('ov-clean').classList.remove('show');
     $('ov-browse').classList.remove('show');
     $('repoDropdown').classList.remove('show');
-    closeCmPop();
+    closeSigningModal(); closeCmPop();
     closeBranchModal(); closeResetModal(); closeMergeModal(); closeHelp(); hideCtx();
     if(jobDone) closeJob();
   }
@@ -2986,7 +3092,7 @@ async function switchRepo(path){
     $('cst').textContent=S.stashes.length;
     filterFiles(); renderMiniStash();
     loadHistory(); loadBranches(); loadTags(); loadCommands();
-    S.authors=null; clearDiff(); loadCommitTemplate(); detectConventional();
+    S.authors=null; clearDiff(); loadCommitTemplate(); loadSigning(); detectConventional();
     toast('저장소: '+(st.data.repo_name||path.split('/').pop()),'ok');
   }catch(e){toast('전환 실패: '+e.message,'err');S.dir=prevDir;}
 }

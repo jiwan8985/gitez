@@ -17,6 +17,19 @@ func TestRankAuthors(t *testing.T) {
 	}
 }
 
+func TestParseGpgColons(t *testing.T) {
+	out := "sec:u:4096:1:AAAA1111BBBB2222:1600000000:::u:::scESC:::+:::23::0:\n" +
+		"fpr:::::::::0123:\n" +
+		"uid:u::::1600000000::HASH::Kim <kim@x.com>::::::::::0:\n" +
+		"sec:e:4096:1:DEAD0000BEEF0000:1500000000:::u:::scESC:::+:::23::0:\n" +
+		"uid:e::::1500000000::HASH::Old <old@x.com>::::::::::0:\n"
+	got := parseGpgColons(out)
+	want := []signingKey{{ID: "AAAA1111BBBB2222", Label: "AAAA1111BBBB2222 — Kim <kim@x.com>"}}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("parseGpgColons = %+v, want %+v", got, want)
+	}
+}
+
 // testRepoServer makes a repository with two commits (the second by another
 // author) and returns a server on it with GET/POST helpers.
 func testRepoServer(t *testing.T) (dir string, get func(string, any), post func(string, string) int) {
@@ -63,5 +76,35 @@ func TestCommitMessagesAndAuthors(t *testing.T) {
 	get("/api/authors", &authors)
 	if !reflect.DeepEqual(authors, []author{{"Kim", "kim@example.com", 1}}) {
 		t.Errorf("authors = %+v", authors)
+	}
+}
+
+func TestSigningEndpoints(t *testing.T) {
+	dir, get, post := testRepoServer(t)
+	if c := post("/api/signing", `{"scope":"local","format":"ssh","key":"--evil","enabled":false}`); c != 400 {
+		t.Errorf("option-like key: %d", c)
+	}
+	if c := post("/api/signing", `{"scope":"local","format":"ssh","key":"~/.ssh/k.pub","enabled":false}`); c != 200 {
+		t.Errorf("signing set: %d", c)
+	}
+	var sg struct {
+		Format, Key string
+		Enabled     bool
+	}
+	get("/api/signing", &sg)
+	if sg.Format != "ssh" || sg.Key != "~/.ssh/k.pub" || sg.Enabled {
+		t.Errorf("signing = %+v", sg)
+	}
+
+	var detail struct{ Signature map[string]string }
+	get("/api/commit/HEAD", &detail)
+	if detail.Signature["status"] != "N" {
+		t.Errorf("signature = %v", detail.Signature)
+	}
+
+	write(t, filepath.Join(dir, "a.txt"), "b\n")
+	runGit(t, dir, "add", ".")
+	if c := post("/api/commit", `{"message":"chore: unsigned","sign":false}`); c != 200 {
+		t.Errorf("commit sign=false: %d", c)
 	}
 }
