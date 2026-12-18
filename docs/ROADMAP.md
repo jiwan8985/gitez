@@ -1,7 +1,7 @@
 # gez 보완 개발 로드맵
 
 > 외부 서비스 소개 플랫폼 입점 제안을 계기로, 공개 노출 전에 필요한 보완 사항과 앞으로 넣을 수 있는 기능을 정리한 문서입니다.
-> 작성일: 2026-12-18 · 기준 브랜치: `develop` · 최신 태그: `v0.7.0`
+> 작성일: 2026-12-18 · 최종 갱신: 2026-12-18 · 기준 브랜치: `develop` · 최신 태그: `v0.7.0`
 
 **범례**
 - 우선순위: 🔴 P0 공개 전 필수 · 🟠 P1 신뢰도/완성도 · 🟢 P2 차별화 기능 · ⚪ P3 장기/실험
@@ -15,6 +15,7 @@
 2. [마일스톤](#2-마일스톤)
 3. [🔴 P0 — 공개 전 필수](#3--p0--공개-전-필수)
 4. [🟠 P1 — 신뢰도 · 완성도](#4--p1--신뢰도--완성도)
+7. [진행 기록](#7-진행-기록)
 5. [전체 기능 후보 목록](#5-전체-기능-후보-목록)
 6. [하지 않을 것](#6-하지-않을-것)
 
@@ -26,11 +27,11 @@
 |---|---|---|
 | CLI | 51개 명령 (commit, branch, rebase, bisect, worktree, submodule, sparse, flow, changelog, doctor …) | 비대화형 모드(`--yes`, `--json`) 일관성 |
 | TUI | stage · hunk stage · diff · log · 브랜치 전환, 마우스 클릭 | 충돌 해결, 검색, 테마 |
-| Web GUI | Changes / History / Branches / Graph / Tags / Stash / Commands / Workspace 탭, 폴더 브라우저, rebase·squash·clean 모달, blame, file log, `?` 단축키 도움말 | **보안**, 충돌 해결, 줄 단위 stage, 테마 |
+| Web GUI | Changes / History / Branches / Graph / Tags / Stash / Commands / Workspace 탭, 폴더 브라우저, rebase·squash·clean 모달, blame, file log, `?` 단축키 도움말, **보안(토큰 인증·CSRF 방어 등) ✅** | 충돌 해결, 줄 단위 stage, 테마 |
 | 워크스페이스 | `ws add/rm/rename/ls/status/pull/fetch/sync/foreach/go` | GUI에서 일괄 작업, 그룹/태그 |
 | 연동 | VSCode tasks.json, `gez pr` (PR URL 열기), 커스텀 명령 자동 감지 (Makefile·ps1·package.json) | GitHub/GitLab API, 에디터 확장 |
 | 배포 | `make release` 크로스 컴파일, `install.sh`(소스 빌드) | Releases 자동화, 패키지 매니저 |
-| 품질 | — | 테스트 0개, CI 없음, LICENSE 파일 없음 |
+| 품질 | 테스트 15개 (`internal/webui`, `internal/git`) | CI 없음, LICENSE 파일 없음, 나머지 패키지 테스트 |
 
 ---
 
@@ -48,7 +49,7 @@
 
 ## 3. 🔴 P0 — 공개 전 필수
 
-### 3.1 Web GUI 보안 (v0.8.0, 난이도 M)
+### 3.1 Web GUI 보안 (v0.8.0, 난이도 M) — ✅ 완료
 
 #### 현재 문제
 
@@ -90,7 +91,7 @@
 - [x] 보안 미들웨어 단위 테스트 통과 (`internal/webui/security_test.go`)
 
 #### 후속 과제
-- [ ] git 인자로 쓰이는 요청 값(브랜치명·해시 등)이 `-`로 시작하지 않는지 검증 (옵션 주입 방지)
+- [x] git 인자로 쓰이는 요청 값(브랜치명·해시 등)이 `-`로 시작하지 않는지 검증 (옵션 주입 방지) — 20곳, `?n=`은 숫자만 허용
 
 ### 3.2 설치 / 배포 (v0.8.0, 난이도 M)
 
@@ -120,9 +121,9 @@
 
 ### 4.1 테스트 (v0.9.0, 난이도 L)
 
-- [ ] 테스트 헬퍼: `t.TempDir()`에 `git init` + 커밋 생성하는 `testrepo` 패키지
-- [ ] `internal/git/runner.go` — status 파싱, 브랜치 목록, ahead/behind 계산
-- [ ] `internal/webui` — `httptest`로 주요 API (status, stage, commit, branch, stash) + 보안 미들웨어
+- [ ] 테스트 헬퍼: `t.TempDir()`에 `git init` + 커밋 생성하는 `testrepo` 패키지 (현재는 테스트 파일별 헬퍼)
+- [ ] `internal/git/runner.go` — ~~status 파싱~~ ✅, 브랜치 목록, ahead/behind 계산
+- [ ] `internal/webui` — `httptest`로 주요 API (~~status~~ ✅, stage, commit, branch, stash) + ~~보안 미들웨어~~ ✅
 - [ ] `internal/custom/detect.go` — Makefile / package.json / ps1 감지
 - [ ] `internal/workspace` — 등록·이름 변경·삭제, 설정 파일 마이그레이션
 - [ ] `internal/flow` — feature/release/hotfix 시나리오
@@ -351,6 +352,38 @@
 - 클라우드 계정 · 서버 동기화 — 로컬 우선 도구로 유지
 - 다중 사용자 원격 접속 서버 모드 — 보안 부담이 큼 (필요 시 SSH 터널 권장)
 - 코드 호스팅 기능 자체 (이슈 트래커, 위키 등)
+
+---
+
+## 7. 진행 기록
+
+### 2026-12-18 — 3.1 Web GUI 보안 완료 (develop)
+
+| 커밋 | 내용 |
+|---|---|
+| `e26af29` | 기본 바인딩 `127.0.0.1`, `--host` 옵션 + 외부 바인딩 경고 |
+| `923a0c8` | 세션 토큰 인증 (쿠키 교환 · `X-Gez-Token` · `--token`/`GEZ_TOKEN`), Host·Origin·Content-Type 검증, 보안 헤더, CORS `*` 제거 |
+| `47a19da` | `/api/run` `shell`·`git` 타입 제거, `builtin` 허용 목록 |
+| `2b96144` | `--browse-root` 탐색 범위 제한 (`..`·심볼릭 링크 이탈 차단) |
+| `ea85af4` | 보안 테스트 (`internal/webui/security_test.go`) |
+| `70d4738` | `docs/webui.md` 보안 섹션, README 안내 |
+| `3ae984a` | git 옵션 주입 차단 (ref 값 `-` 시작 거부, `?n=` 숫자 검증) |
+
+검증: 실제 서버 + curl로 LAN 접속 차단, 토큰 없는 요청 401, 타 출처·text/plain POST 403/415, 위조 Host 403 확인. 테스트는 Windows · Linux 모두 통과.
+
+### 2026-12-18 — 버그 수정: 파일 상태 오표시 (develop)
+
+| 커밋 | 내용 |
+|---|---|
+| `e7ca2a0` | git 출력 전체를 `TrimSpace`하면서 status 첫 줄의 앞 공백이 사라져, 첫 번째 미스테이징 파일이 staged로 표시되고 경로 첫 글자가 잘리던 문제 (`cmd/gui.go` → `md/gui.go`) |
+
+- Web GUI: `status --porcelain=v1 -z` 파싱으로 교체 — 공백·한글 파일명, rename 원본 경로 정확히 처리
+- CLI(`gez status`, `commit`, `diff`, `restore`, `reset` 등): `git.RunRaw`로 앞 공백 보존, `core.quotePath=false`로 한글 파일명 표시
+- 회귀 테스트: `internal/webui/status_test.go`, `internal/git/runner_test.go`
+
+### 남은 기술 부채
+- [ ] `internal/webui/server.go` gofmt 미적용 (이번 작업 이전부터, 별도 커밋으로 정리 필요)
+- [ ] 브라우저에서 GUI 전체 흐름 수동 확인 (토큰 쿠키 교환 후 모든 탭 동작)
 
 ---
 
