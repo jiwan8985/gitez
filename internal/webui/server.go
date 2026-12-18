@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -931,12 +932,13 @@ func (s *Server) handleCustomList(w http.ResponseWriter, r *http.Request) {
 
 // ── Run ───────────────────────────────────────────────────────────────────────
 
+// runRequest runs only commands the user registered or gez ships with:
+// arbitrary git arguments and shell strings are not accepted from the browser.
 type runRequest struct {
-	Type    string   `json:"type"`    // "custom" | "git" | "shell" | "builtin"
+	Type    string   `json:"type"`    // "custom" | "builtin"
 	Name    string   `json:"name"`    // custom command name
 	Project string   `json:"project"` // custom project
-	Args    []string `json:"args"`    // git args or builtin args (e.g. ["flow","status"])
-	Cmd     string   `json:"cmd"`     // shell command
+	Args    []string `json:"args"`    // builtin args, must match gezCommands (e.g. ["flow","init"])
 }
 
 func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
@@ -969,18 +971,10 @@ func (s *Server) handleRun(w http.ResponseWriter, r *http.Request) {
 		j := g.startShellJob(found.Cmd())
 		jsonOK(w, map[string]string{"id": j.ID})
 
-	case "git":
-		j := g.startJob(req.Args...)
-		jsonOK(w, map[string]string{"id": j.ID})
-
-	case "shell":
-		j := g.startShellJob(req.Cmd)
-		jsonOK(w, map[string]string{"id": j.ID})
-
 	case "builtin":
-		// Run the gez binary with the given subcommand args (non-interactive output only)
-		if len(req.Args) == 0 {
-			jsonErr(w, 400, "args required for builtin")
+		// Run the gez binary with one of the listed subcommands (non-interactive output only)
+		if !isAllowedBuiltin(req.Args) {
+			jsonErr(w, 403, "builtin command not allowed")
 			return
 		}
 		j := newJob()
@@ -1683,8 +1677,9 @@ type gezCmdEntry struct {
 	Args  []string `json:"args"`
 }
 
-func (s *Server) handleGezCommands(w http.ResponseWriter, r *http.Request) {
-	cmds := []gezCmdEntry{
+// gezCommands is the list shown in the Commands tab. It is also the allowlist
+// for /api/run type "builtin": only these exact argument lists can be run.
+var gezCommands = []gezCmdEntry{
 		// 기본 워크플로우
 		{Name: "commit",  Desc: "커밋 마법사 (Conventional Commits)", Group: "워크플로우", Args: []string{"commit"}},
 		{Name: "push",    Desc: "원격 푸시", Group: "워크플로우", Args: []string{"push"}},
@@ -1757,6 +1752,18 @@ func (s *Server) handleGezCommands(w http.ResponseWriter, r *http.Request) {
 		{Name: "custom add",    Desc: "커스텀 명령어 추가", Group: "커스텀", Args: []string{"custom", "add"}},
 		{Name: "custom ls",     Desc: "커스텀 명령어 목록", Group: "커스텀", Args: []string{"custom", "ls"}},
 		{Name: "custom rm",     Desc: "커스텀 명령어 삭제", Group: "커스텀", Args: []string{"custom", "rm"}},
+}
+
+func (s *Server) handleGezCommands(w http.ResponseWriter, r *http.Request) {
+	jsonOK(w, gezCommands)
+}
+
+// isAllowedBuiltin reports whether args exactly matches an entry of gezCommands.
+func isAllowedBuiltin(args []string) bool {
+	for _, c := range gezCommands {
+		if slices.Equal(c.Args, args) {
+			return true
+		}
 	}
-	jsonOK(w, cmds)
+	return false
 }
