@@ -2233,8 +2233,9 @@ function showCtx(e, items){
   const menu=$('ctx-menu');
   menu.innerHTML=items.map(item=>{
     if(item==='-')return'<div class="ctx-sep"></div>';
-    if(item.label&&!item.action)return`<div class="ctx-label">${item.label}</div>`;
-    return`<div class="ctx-item${item.danger?' danger':''}" onclick="ctxDo(${jsAttr(item.fn)})">${item.icon||''} ${item.label}</div>`;
+    // labels are plain text (file and branch names come from the repository)
+    if(item.label&&!item.action)return`<div class="ctx-label">${esc(item.label)}</div>`;
+    return`<div class="ctx-item${item.danger?' danger':''}" onclick="ctxDo(${jsAttr(item.fn)})">${item.icon||''} ${esc(item.label)}</div>`;
   }).join('');
   const x=Math.min(e.clientX,window.innerWidth-menu.offsetWidth-20);
   const y=Math.min(e.clientY,window.innerHeight-160);
