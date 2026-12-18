@@ -190,6 +190,19 @@ header{display:flex;align-items:center;gap:6px;padding:0 14px;height:44px;
 .diff-opts input{margin:0}
 .diff-note{padding:5px 12px;font-size:11px;color:var(--yw,#d29922);background:var(--sf2);border-bottom:1px solid var(--bd)}
 .wd-add{background:rgba(46,160,67,.45);border-radius:2px}
+.seg{display:inline-flex;border:1px solid var(--bd);border-radius:5px;overflow:hidden}
+.seg button{background:none;border:none;color:var(--mt);font-size:11px;padding:2px 8px;cursor:pointer}
+.seg button+button{border-left:1px solid var(--bd)}
+.seg button.on{background:var(--sf3);color:var(--tx)}
+/* Split (side-by-side) diff */
+.sd-row{display:flex;min-height:20px}
+.sd-cell{display:flex;align-items:stretch;width:50%;min-width:0}
+.sd-cell+.sd-cell{border-left:1px solid var(--bd)}
+.sd-cell .lc{white-space:pre-wrap;word-break:break-all;flex:1;min-width:0}
+.sd-cell.add{background:#0a2010}.sd-cell.add .ln{background:#0c2514;color:#3fb950}.sd-cell.add .lm{color:#3fb950}.sd-cell.add .lc{color:#56d364}
+.sd-cell.del{background:#2a0a0a}.sd-cell.del .ln{background:#2e0c0c;color:#f85149}.sd-cell.del .lm{color:#f85149}.sd-cell.del .lc{color:#ffa198}
+.sd-cell.empty-cell{background:repeating-linear-gradient(135deg,var(--bg) 0 6px,var(--sf) 6px 12px)}
+.sd-cell.add .hl-kw{color:#a7f3d0}.sd-cell.add .hl-str{color:#7ee8fa}.sd-cell.del .hl-kw{color:#fca5a5}.sd-cell.del .hl-str{color:#93c5fd}
 .wd-del{background:rgba(248,81,73,.45);border-radius:2px}
 .diff-hunk-hdr:hover .ibt{opacity:1}
 
@@ -1353,8 +1366,8 @@ function parseHunkHdr(line){
 }
 
 // ─── Diff options (persisted) ───────────────────────────────────────────────
-// ws: ignore whitespace (server-side git -w) · word: intra-line word highlight
-const DOPT=Object.assign({ws:false,word:true},JSON.parse(localStorage.getItem('gez.diffopts')||'{}'));
+// ws: ignore whitespace (server-side git -w) · word: intra-line word highlight · split: side-by-side
+const DOPT=Object.assign({ws:false,word:true,split:false},JSON.parse(localStorage.getItem('gez.diffopts')||'{}'));
 const diffModels={};   // cid -> {items,hunks,opts,text}
 const diffLoaders={};  // cid -> () => reload (refetch, needed when ws changes)
 
@@ -1369,7 +1382,10 @@ function renderDiffOpts(){
   document.querySelectorAll('.diff-opts').forEach(el=>{
     el.innerHTML=`
       <label title="공백만 바뀐 줄 무시 (git diff -w)"><input type="checkbox" ${DOPT.ws?'checked':''} onchange="setDiffOpt('ws',this.checked)">공백 무시</label>
-      <label title="바뀐 줄에서 달라진 단어 강조"><input type="checkbox" ${DOPT.word?'checked':''} onchange="setDiffOpt('word',this.checked)">단어 강조</label>`;
+      <label title="바뀐 줄에서 달라진 단어 강조"><input type="checkbox" ${DOPT.word?'checked':''} onchange="setDiffOpt('word',this.checked)">단어 강조</label>
+      <span class="seg" role="group" aria-label="diff 보기 방식">
+        <button class="${DOPT.split?'':'on'}" onclick="setDiffOpt('split',false)" title="한 열로 보기">Unified</button><button class="${DOPT.split?'on':''}" onclick="setDiffOpt('split',true)" title="변경 전/후 나란히 보기">Split</button>
+      </span>`;
   });
 }
 
@@ -1505,29 +1521,69 @@ function renderDiff(cid, text, opts){
   const canStage=opts.hunk&&!DOPT.ws;
   let html='';
   if(opts.hunk&&DOPT.ws) html+=`<div class="diff-note">공백 무시 중에는 hunk 단위 stage를 사용할 수 없습니다</div>`;
+  html+=DOPT.split?renderSplit(cid,model,opts,canStage):renderUnified(cid,model,opts,canStage);
+  el.innerHTML=html;
+}
+
+function hunkHdrHtml(cid,h,opts,canStage){
+  const btn=canStage
+    ?`<button class="ibt ${opts.staged?'un':'st'}" onclick="event.stopPropagation();applyHunk(${jsAttr(cid)},${h.idx},${!!opts.staged})">${opts.staged?'↓ Unstage Hunk':'+ Stage Hunk'}</button>`:'';
+  return `<div class="diff-hunk-hdr"><span class="diff-hunk-text">${esc(h.header)}</span>${btn}</div>`;
+}
+function metaHtml(it){
+  return it.t==='file'?`<div class="diff-meta file-sep">${esc(it.text)}</div>`:`<div class="diff-meta">${esc(it.text)}</div>`;
+}
+function confClass(raw){ return /<{7}/.test(raw)?'conf-ours':/={7}/.test(raw)?'conf-sep':'conf-theirs'; }
+// data-h / data-li identify a changed line within its hunk (used for line selection)
+function lineAttrs(it){ return (it.kind==='add'||it.kind==='del')?` data-h="${it.hunk.idx}" data-li="${it.li}"`:''; }
+
+function renderUnified(cid,model,opts,canStage){
+  let html='';
   for(const it of model.items){
-    if(it.t==='file'){ html+=`<div class="diff-meta file-sep">${esc(it.text)}</div>`; continue; }
-    if(it.t==='meta'){ html+=`<div class="diff-meta">${esc(it.text)}</div>`; continue; }
-    if(it.t==='hunk'){
-      const btn=canStage
-        ?`<button class="ibt ${opts.staged?'un':'st'}" onclick="event.stopPropagation();applyHunk(${jsAttr(cid)},${it.hunk.idx},${!!opts.staged})">${opts.staged?'↓ Unstage Hunk':'+ Stage Hunk'}</button>`:'';
-      html+=`<div class="diff-hunk-hdr"><span class="diff-hunk-text">${esc(it.hunk.header)}</span>${btn}</div>`;
-      continue;
-    }
+    if(it.t==='file'||it.t==='meta'){ html+=metaHtml(it); continue; }
+    if(it.t==='hunk'){ html+=hunkHdrHtml(cid,it.hunk,opts,canStage); continue; }
     if(it.kind==='nonl'){ html+=`<div class="diff-meta" style="color:var(--mt);padding-left:92px">${esc(it.text)}</div>`; continue; }
     if(it.kind==='conf'){
-      const c=/<<<<<<</.test(it.raw)?'conf-ours':/=======/.test(it.raw)?'conf-sep':'conf-theirs';
-      html+=`<div class="diff-line ${c}"><span class="ln"></span><span class="ln"></span><span class="lm">!</span><span class="lc">${esc(it.raw)}</span></div>`;
+      html+=`<div class="diff-line ${confClass(it.raw)}"><span class="ln"></span><span class="ln"></span><span class="lm">!</span><span class="lc">${esc(it.raw)}</span></div>`;
       continue;
     }
     const mark=it.kind==='add'?'+':it.kind==='del'?'-':' ';
     const mcol=it.kind==='add'?' style="color:var(--gn)"':it.kind==='del'?' style="color:var(--rd)"':'';
-    html+=`<div class="diff-line${it.kind==='ctx'?'':' '+it.kind}">
+    html+=`<div class="diff-line${it.kind==='ctx'?'':' '+it.kind}"${lineAttrs(it)}>
       <span class="ln">${it.old??''}</span><span class="ln">${it.nw??''}</span>
       <span class="lm"${mcol}>${mark}</span><span class="lc">${lineHtml(it)}</span>
     </div>`;
   }
-  el.innerHTML=html;
+  return html;
+}
+
+// Side-by-side: old on the left, new on the right. A run of deleted lines is
+// paired row by row with the run of added lines that follows it.
+function renderSplit(cid,model,opts,canStage){
+  const side=(it,which)=>{
+    if(!it) return `<div class="sd-cell empty-cell"><span class="ln"></span><span class="lm"></span><span class="lc"></span></div>`;
+    const no=which==='l'?it.old:it.nw;
+    const mark=it.kind==='add'?'+':it.kind==='del'?'-':' ';
+    return `<div class="sd-cell ${it.kind}"${lineAttrs(it)}><span class="ln">${no??''}</span><span class="lm">${mark}</span><span class="lc">${lineHtml(it)}</span></div>`;
+  };
+  const row=(l,r)=>`<div class="sd-row">${side(l,'l')}${side(r,'r')}</div>`;
+  let html='';
+  const items=model.items;
+  for(let i=0;i<items.length;){
+    const it=items[i];
+    if(it.t==='file'||it.t==='meta'){ html+=metaHtml(it); i++; continue; }
+    if(it.t==='hunk'){ html+=hunkHdrHtml(cid,it.hunk,opts,canStage); i++; continue; }
+    if(it.kind==='nonl'){ html+=`<div class="diff-meta" style="color:var(--mt);padding-left:60px">${esc(it.text)}</div>`; i++; continue; }
+    if(it.kind==='conf'){ html+=`<div class="diff-line ${confClass(it.raw)}"><span class="ln"></span><span class="lm">!</span><span class="lc">${esc(it.raw)}</span></div>`; i++; continue; }
+    if(it.kind==='ctx'){ html+=row(it,it); i++; continue; }
+    const isK=(x,k)=>x&&x.t==='line'&&x.kind===k;
+    let j=i; while(isK(items[j],'del')) j++;
+    let k=j; while(isK(items[k],'add')) k++;
+    const dels=items.slice(i,j), adds=items.slice(j,k);
+    for(let p=0;p<Math.max(dels.length,adds.length);p++) html+=row(dels[p],adds[p]);
+    i=k;
+  }
+  return html;
 }
 
 function hunkPatch(h){ return h.fh+h.header+'\n'+h.lines.join('\n')+'\n'; }
