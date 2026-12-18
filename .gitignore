@@ -10,3 +10,18 @@ dist/
 # OS
 .DS_Store
 Thumbs.db
+
+# 루트에 임시로 둔 스크린샷·캡처 (문서 이미지는 docs/ 아래에 둘 것)
+/*.png
+/*.jpg
+/*.jpeg
+/*.gif
+
+# 비밀정보
+.env
+.env.*
+
+# IDE
+.idea/
+.vscode/
+*.swp
