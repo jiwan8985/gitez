@@ -351,6 +351,8 @@ func (s *Server) Handler() http.Handler {
 	// Misc
 	mux.HandleFunc("POST /api/cherry-pick", s.handleCherryPick)
 	mux.HandleFunc("GET /api/commit-template", s.handleCommitTemplate)
+	mux.HandleFunc("GET /api/commit/messages", s.handleCommitMessages)
+	mux.HandleFunc("GET /api/authors", s.handleAuthors)
 	mux.HandleFunc("POST /api/undo", s.handleUndo)
 	mux.HandleFunc("GET /api/workspace", s.handleWorkspace)
 	mux.HandleFunc("POST /api/stage/hunk", s.handleStageHunk)
