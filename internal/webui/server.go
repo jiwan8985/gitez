@@ -141,6 +141,21 @@ func (g gitCtx) run(args ...string) (string, error) {
 	return strings.TrimSpace(stdout.String()), nil
 }
 
+// rejectOptionArgs writes a 400 and returns true if any value would be read by
+// git as an option (starts with "-"). Refs, branch and tag names and hashes
+// from requests go to git as positional arguments; a value like
+// "--upload-pack=..." or "--output=..." must not change what the command does.
+// Paths need no check: they are always passed after "--".
+func rejectOptionArgs(w http.ResponseWriter, vals ...string) bool {
+	for _, v := range vals {
+		if strings.HasPrefix(v, "-") {
+			jsonErr(w, 400, "invalid argument (must not start with '-'): "+v)
+			return true
+		}
+	}
+	return false
+}
+
 // runRaw is run without trimming: stdout is returned exactly as git wrote it.
 func (g gitCtx) runRaw(args ...string) (string, error) {
 	all := append([]string{"-C", g.dir}, args...)
@@ -490,12 +505,19 @@ func (s *Server) handleCommits(w http.ResponseWriter, r *http.Request) {
 	allBranches := r.URL.Query().Get("all") == "true"
 	branch := r.URL.Query().Get("branch")
 
+	if rejectOptionArgs(w, branch) {
+		return
+	}
 	format := "--pretty=format:%H|%h|%s|%an|%ae|%cd|%D|%P"
 	args := []string{"log", "--date=short", "--decorate=short", format}
 	if allBranches && branch == "" {
 		args = append(args, "--all")
 	}
 	if n != "all" {
+		if _, err := strconv.Atoi(n); err != nil {
+			jsonErr(w, 400, "n must be a number or \"all\"")
+			return
+		}
 		args = append(args, "-n", n)
 	}
 	if branch != "" {
@@ -555,6 +577,9 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 	staged := r.URL.Query().Get("staged") == "true"
 	hash := r.URL.Query().Get("hash")
 
+	if rejectOptionArgs(w, hash) {
+		return
+	}
 	var out string
 	var err error
 	switch {
@@ -773,6 +798,9 @@ func (s *Server) handleBranchSwitch(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 400, "name required")
 		return
 	}
+	if rejectOptionArgs(w, body.Name) {
+		return
+	}
 	_, err := g.run("checkout", body.Name)
 	if err != nil {
 		jsonErr(w, 500, err.Error())
@@ -790,6 +818,9 @@ func (s *Server) handleBranchCreate(w http.ResponseWriter, r *http.Request) {
 	json.NewDecoder(r.Body).Decode(&body)
 	if body.Name == "" {
 		jsonErr(w, 400, "name required")
+		return
+	}
+	if rejectOptionArgs(w, body.Name) {
 		return
 	}
 	var args []string
@@ -821,6 +852,9 @@ func (s *Server) handleBranchDelete(w http.ResponseWriter, r *http.Request) {
 	if body.Force {
 		flag = "-D"
 	}
+	if rejectOptionArgs(w, body.Name) {
+		return
+	}
 	_, err := g.run("branch", flag, body.Name)
 	if err != nil {
 		jsonErr(w, 500, err.Error())
@@ -840,6 +874,9 @@ func (s *Server) handleBranchRename(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 400, "old and new required")
 		return
 	}
+	if rejectOptionArgs(w, body.Old, body.New) {
+		return
+	}
 	_, err := g.run("branch", "-m", body.Old, body.New)
 	if err != nil {
 		jsonErr(w, 500, err.Error())
@@ -857,6 +894,9 @@ func (s *Server) handleBranchFromCommit(w http.ResponseWriter, r *http.Request) 
 	json.NewDecoder(r.Body).Decode(&body)
 	if body.Name == "" || body.Hash == "" {
 		jsonErr(w, 400, "name and hash required")
+		return
+	}
+	if rejectOptionArgs(w, body.Name, body.Hash) {
 		return
 	}
 	_, err := g.run("branch", body.Name, body.Hash)
@@ -906,6 +946,9 @@ func (s *Server) handleStashPop(w http.ResponseWriter, r *http.Request) {
 		Ref string `json:"ref"`
 	}
 	json.NewDecoder(r.Body).Decode(&body)
+	if rejectOptionArgs(w, body.Ref) {
+		return
+	}
 	args := []string{"stash", "pop"}
 	if body.Ref != "" {
 		args = append(args, body.Ref)
@@ -924,6 +967,9 @@ func (s *Server) handleStashDrop(w http.ResponseWriter, r *http.Request) {
 		Ref string `json:"ref"`
 	}
 	json.NewDecoder(r.Body).Decode(&body)
+	if rejectOptionArgs(w, body.Ref) {
+		return
+	}
 	args := []string{"stash", "drop"}
 	if body.Ref != "" {
 		args = append(args, body.Ref)
@@ -941,6 +987,9 @@ func (s *Server) handleStashShow(w http.ResponseWriter, r *http.Request) {
 	ref := r.URL.Query().Get("ref")
 	if ref == "" {
 		ref = "stash@{0}"
+	}
+	if rejectOptionArgs(w, ref) {
+		return
 	}
 	out, err := g.run("stash", "show", "-p", ref)
 	if err != nil {
@@ -1157,6 +1206,9 @@ func (s *Server) handleTagCreate(w http.ResponseWriter, r *http.Request) {
 	if ref == "" {
 		ref = "HEAD"
 	}
+	if rejectOptionArgs(w, body.Name, ref) {
+		return
+	}
 	var args []string
 	if body.Message != "" {
 		args = []string{"tag", "-a", body.Name, ref, "-m", body.Message}
@@ -1181,6 +1233,9 @@ func (s *Server) handleTagDelete(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 400, "name required")
 		return
 	}
+	if rejectOptionArgs(w, body.Name) {
+		return
+	}
 	_, err := g.run("tag", "-d", body.Name)
 	if err != nil {
 		jsonErr(w, 500, err.Error())
@@ -1195,6 +1250,9 @@ func (s *Server) handleTagPush(w http.ResponseWriter, r *http.Request) {
 		Name string `json:"name"`
 	}
 	json.NewDecoder(r.Body).Decode(&body)
+	if rejectOptionArgs(w, body.Name) {
+		return
+	}
 	var args []string
 	if body.Name != "" {
 		args = []string{"push", "origin", body.Name}
@@ -1215,6 +1273,9 @@ func (s *Server) handleCherryPick(w http.ResponseWriter, r *http.Request) {
 	json.NewDecoder(r.Body).Decode(&body)
 	if body.Hash == "" {
 		jsonErr(w, 400, "hash required")
+		return
+	}
+	if rejectOptionArgs(w, body.Hash) {
 		return
 	}
 	j := g.startJob("cherry-pick", body.Hash)
@@ -1308,6 +1369,9 @@ func (s *Server) handleDiffStat(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 400, "hash required")
 		return
 	}
+	if rejectOptionArgs(w, hash) {
+		return
+	}
 	out, err := g.run("diff-tree", "--no-commit-id", "-r", "--name-status", hash)
 	if err != nil {
 		jsonErr(w, 500, err.Error())
@@ -1346,6 +1410,9 @@ func (s *Server) handleRevert(w http.ResponseWriter, r *http.Request) {
 		jsonErr(w, 400, "hash required")
 		return
 	}
+	if rejectOptionArgs(w, body.Hash) {
+		return
+	}
 	j := g.startJob("revert", "--no-edit", body.Hash)
 	jsonOK(w, map[string]string{"id": j.ID})
 }
@@ -1366,6 +1433,9 @@ func (s *Server) handleResetTo(w http.ResponseWriter, r *http.Request) {
 	mode := body.Mode
 	if mode != "soft" && mode != "mixed" && mode != "hard" {
 		mode = "mixed"
+	}
+	if rejectOptionArgs(w, body.Hash) {
+		return
 	}
 	_, err := g.run("reset", "--"+mode, body.Hash)
 	if err != nil {
@@ -1399,6 +1469,9 @@ func (s *Server) handleMerge(w http.ResponseWriter, r *http.Request) {
 	if body.Message != "" {
 		args = append(args, "-m", body.Message)
 	}
+	if rejectOptionArgs(w, body.Branch) {
+		return
+	}
 	args = append(args, body.Branch)
 	j := g.startJob(args...)
 	jsonOK(w, map[string]string{"id": j.ID})
@@ -1411,6 +1484,9 @@ func (s *Server) handleCommitDetail(w http.ResponseWriter, r *http.Request) {
 	hash := r.PathValue("hash")
 	if hash == "" {
 		jsonErr(w, 400, "hash required")
+		return
+	}
+	if rejectOptionArgs(w, hash) {
 		return
 	}
 	msg, _    := g.run("log", "-1", "--format=%B", hash)
@@ -1456,6 +1532,10 @@ func (s *Server) handleFileLog(w http.ResponseWriter, r *http.Request) {
 	n := r.URL.Query().Get("n")
 	if n == "" {
 		n = "100"
+	}
+	if _, err := strconv.Atoi(n); err != nil {
+		jsonErr(w, 400, "n must be a number")
+		return
 	}
 	format := "--pretty=format:%H|%h|%s|%an|%cd"
 	out, err := g.run("log", "--date=short", "--follow", format, "-n", n, "--", path)
@@ -1576,6 +1656,9 @@ func (s *Server) handleRebase(w http.ResponseWriter, r *http.Request) {
 	json.NewDecoder(r.Body).Decode(&body)
 	if body.Onto == "" {
 		jsonErr(w, 400, "onto required")
+		return
+	}
+	if rejectOptionArgs(w, body.Onto) {
 		return
 	}
 	j := g.startJob("rebase", body.Onto)

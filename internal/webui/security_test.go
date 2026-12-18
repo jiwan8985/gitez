@@ -233,3 +233,42 @@ func TestBrowseRoot(t *testing.T) {
 		t.Error("no root set: everything is allowed")
 	}
 }
+
+// TestRejectsOptionInjection sends option-like values ("--output=...") where
+// handlers expect a ref; git must never receive them.
+func TestRejectsOptionInjection(t *testing.T) {
+	s := newTestServer(t)
+	const evil = "--output=/tmp/pwned"
+	cases := []struct{ method, path, body string }{
+		{"GET", "/api/commits?branch=" + evil, ""},
+		{"GET", "/api/commits?n=" + evil, ""},
+		{"GET", "/api/file/log?path=a.go&n=" + evil, ""},
+		{"GET", "/api/diff?hash=" + evil, ""},
+		{"GET", "/api/diff/stat?hash=" + evil, ""},
+		{"GET", "/api/commit/--output=pwned", ""},
+		{"GET", "/api/stash/show?ref=" + evil, ""},
+		{"POST", "/api/branch/switch", `{"name":"` + evil + `"}`},
+		{"POST", "/api/branch/create", `{"name":"` + evil + `"}`},
+		{"DELETE", "/api/branch", `{"name":"` + evil + `"}`},
+		{"POST", "/api/branch/rename", `{"old":"main","new":"` + evil + `"}`},
+		{"POST", "/api/branch/from-commit", `{"name":"x","hash":"` + evil + `"}`},
+		{"POST", "/api/stash/pop", `{"ref":"` + evil + `"}`},
+		{"POST", "/api/stash/drop", `{"ref":"` + evil + `"}`},
+		{"POST", "/api/tag", `{"name":"v1","hash":"` + evil + `"}`},
+		{"DELETE", "/api/tag", `{"name":"` + evil + `"}`},
+		{"POST", "/api/tag/push", `{"name":"` + evil + `"}`},
+		{"POST", "/api/cherry-pick", `{"hash":"` + evil + `"}`},
+		{"POST", "/api/revert", `{"hash":"` + evil + `"}`},
+		{"POST", "/api/reset-to", `{"hash":"` + evil + `","mode":"hard"}`},
+		{"POST", "/api/merge", `{"branch":"` + evil + `"}`},
+		{"POST", "/api/rebase", `{"onto":"` + evil + `"}`},
+	}
+	for _, c := range cases {
+		t.Run(c.method+" "+c.path, func(t *testing.T) {
+			w := do(t, s, c.method, c.path, c.body, withToken, withJSON)
+			if w.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d (%s), want 400", w.Code, w.Body.String())
+			}
+		})
+	}
+}
