@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -174,18 +175,26 @@ func (g gitCtx) repoName() string {
 // Server is the web GUI HTTP server.
 type Server struct {
 	Dir       string
+	Host      string    // bind address; "127.0.0.1" by default (loopback only)
 	Port      int
 	GezBinary string    // path to the gez executable (for running built-in commands)
 	jobs      sync.Map  // map[string]*Job
 }
 
-// NewServer creates a server rooted at dir.
-func NewServer(dir string, port int) *Server {
+// DefaultHost is the loopback address the GUI binds to unless --host is given.
+const DefaultHost = "127.0.0.1"
+
+// NewServer creates a server rooted at dir, bound to host:port.
+// An empty host means DefaultHost.
+func NewServer(dir, host string, port int) *Server {
 	abs, err := filepath.Abs(dir)
 	if err != nil {
 		abs = dir
 	}
-	s := &Server{Dir: abs, Port: port}
+	if host == "" {
+		host = DefaultHost
+	}
+	s := &Server{Dir: abs, Host: host, Port: port}
 	if exe, err := os.Executable(); err == nil {
 		s.GezBinary = exe
 	} else {
@@ -196,8 +205,26 @@ func NewServer(dir string, port int) *Server {
 
 // ListenAndServe starts the HTTP server.
 func (s *Server) ListenAndServe() error {
-	addr := fmt.Sprintf(":%d", s.Port)
-	return http.ListenAndServe(addr, s.Handler())
+	return http.ListenAndServe(s.Addr(), s.Handler())
+}
+
+// Addr returns the host:port the server listens on.
+func (s *Server) Addr() string {
+	return net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
+}
+
+// IsLoopback reports whether the server is reachable only from this machine.
+func (s *Server) IsLoopback() bool {
+	return IsLoopbackHost(s.Host)
+}
+
+// IsLoopbackHost reports whether host is a loopback name or address.
+func IsLoopbackHost(host string) bool {
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // Handler builds and returns the HTTP mux.
