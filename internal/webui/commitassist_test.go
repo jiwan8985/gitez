@@ -2,6 +2,7 @@ package webui
 
 import (
 	"encoding/json"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"reflect"
@@ -59,6 +60,33 @@ func TestSensitiveFileKind(t *testing.T) {
 		if got := sensitiveFileKind(p) != ""; got != want {
 			t.Errorf("sensitiveFileKind(%q) = %v, want %v", p, got, want)
 		}
+	}
+}
+
+func TestAppendGitignore(t *testing.T) {
+	f := filepath.Join(t.TempDir(), ".gitignore")
+	write(t, f, "node_modules/") // no trailing newline
+	if added, err := appendGitignore(f, "*.log"); err != nil || !added {
+		t.Fatalf("added=%v err=%v", added, err)
+	}
+	if added, _ := appendGitignore(f, "*.log"); added {
+		t.Error("duplicate pattern added")
+	}
+	data, _ := os.ReadFile(f)
+	if string(data) != "node_modules/\n*.log\n" {
+		t.Errorf("content = %q", data)
+	}
+}
+
+func TestRepoFile(t *testing.T) {
+	top := t.TempDir()
+	for _, bad := range []string{"", "../x", "a/../../x", "/etc/passwd", `\x`} {
+		if _, err := repoFile(top, bad); err == nil {
+			t.Errorf("repoFile(%q) accepted", bad)
+		}
+	}
+	if p, err := repoFile(top, "dir/a b.png"); err != nil || p != filepath.Join(top, "dir", "a b.png") {
+		t.Errorf("repoFile = %q, %v", p, err)
 	}
 }
 
@@ -200,5 +228,18 @@ func TestSigningEndpoints(t *testing.T) {
 	runGit(t, dir, "add", ".")
 	if c := post("/api/commit", `{"message":"chore: unsigned","sign":false}`); c != 200 {
 		t.Errorf("commit sign=false: %d", c)
+	}
+}
+
+func TestGitignoreEndpoint(t *testing.T) {
+	dir, _, post := testRepoServer(t)
+	if c := post("/api/gitignore", `{"pattern":"*.log"}`); c != 200 {
+		t.Errorf("gitignore: %d", c)
+	}
+	if c := post("/api/gitignore", `{"pattern":"a\nb"}`); c != 400 {
+		t.Errorf("multi-line pattern: %d", c)
+	}
+	if data, _ := os.ReadFile(filepath.Join(dir, ".gitignore")); string(data) != "*.log\n" {
+		t.Errorf(".gitignore = %q", data)
 	}
 }

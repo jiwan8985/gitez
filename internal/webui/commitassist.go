@@ -1,19 +1,22 @@
 package webui
 
 // Commit helpers for the Changes tab: message history, co-authors, commit
-// signing settings, the pre-commit check (large files, secrets).
+// signing settings, the pre-commit check (large files, secrets), .gitignore,
+// opening files in an editor.
 
 import (
 	"bufio"
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,6 +37,42 @@ func (g gitCtx) runInput(stdin string, args ...string) (string, error) {
 		return "", errors.New(msg)
 	}
 	return stdout.String(), nil
+}
+
+// topLevel is the root of the working tree (status paths are relative to it).
+func (g gitCtx) topLevel() (string, error) {
+	out, err := g.run("rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", err
+	}
+	return filepath.FromSlash(out), nil
+}
+
+// repoFile resolves a repository-relative path to a file inside the working
+// tree. It refuses absolute paths, ".." and symbolic links that lead outside.
+func repoFile(top, rel string) (string, error) {
+	if rel == "" || filepath.IsAbs(rel) || strings.HasPrefix(rel, "/") || strings.HasPrefix(rel, `\`) {
+		return "", errors.New("invalid path")
+	}
+	p := filepath.Join(top, filepath.FromSlash(rel))
+	if !within(top, p) {
+		return "", errors.New("path outside repository")
+	}
+	if real, err := filepath.EvalSymlinks(p); err == nil {
+		realTop, err := filepath.EvalSymlinks(top)
+		if err != nil {
+			realTop = top
+		}
+		if !within(realTop, real) {
+			return "", errors.New("path outside repository")
+		}
+	}
+	return p, nil
+}
+
+func within(root, p string) bool {
+	rel, err := filepath.Rel(root, p)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
 }
 
 // ── Commit message history ────────────────────────────────────────────────────
@@ -323,6 +362,158 @@ func maskedPreview(text string, start, end int) string {
 		after = after[:50] + "…"
 	}
 	return strings.ToValidUTF8(strings.TrimSpace(before+masked+after), "")
+}
+
+// ── .gitignore ────────────────────────────────────────────────────────────────
+
+// handleGitignore appends a pattern to the .gitignore at the repository root.
+func (s *Server) handleGitignore(w http.ResponseWriter, r *http.Request) {
+	g := s.ctx(r)
+	var body struct {
+		Pattern string `json:"pattern"`
+	}
+	json.NewDecoder(r.Body).Decode(&body)
+	pat := strings.TrimSpace(body.Pattern)
+	if pat == "" || strings.ContainsAny(pat, "\r\n") {
+		jsonErr(w, 400, "pattern required (one line)")
+		return
+	}
+	top, err := g.topLevel()
+	if err != nil {
+		jsonErr(w, 500, err.Error())
+		return
+	}
+	added, err := appendGitignore(filepath.Join(top, ".gitignore"), pat)
+	if err != nil {
+		jsonErr(w, 500, err.Error())
+		return
+	}
+	jsonOK(w, map[string]any{"pattern": pat, "added": added})
+}
+
+// appendGitignore adds pat on its own line unless the file already has it.
+func appendGitignore(file, pat string) (bool, error) {
+	data, err := os.ReadFile(file)
+	if err != nil && !os.IsNotExist(err) {
+		return false, err
+	}
+	for _, l := range strings.Split(string(data), "\n") {
+		if strings.TrimRight(l, "\r") == pat {
+			return false, nil
+		}
+	}
+	var buf strings.Builder
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		buf.WriteString("\n")
+	}
+	buf.WriteString(pat + "\n")
+	f, err := os.OpenFile(file, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return false, err
+	}
+	defer f.Close()
+	_, err = f.WriteString(buf.String())
+	return err == nil, err
+}
+
+// ── Open in editor ────────────────────────────────────────────────────────────
+
+// editorCommand picks the editor: git config gez.editor, $GEZ_EDITOR, then the
+// first GUI editor found on PATH. nil means "use the system default app".
+// $EDITOR is not used: it is usually a terminal editor (vi, nano), which has
+// no window to open in when started from the GUI server.
+func (g gitCtx) editorCommand() []string {
+	if v, _ := g.run("config", "gez.editor"); v != "" {
+		return strings.Fields(v)
+	}
+	if v := os.Getenv("GEZ_EDITOR"); v != "" {
+		return strings.Fields(v)
+	}
+	for _, name := range []string{"code", "cursor", "codium", "subl", "zed", "idea", "goland"} {
+		if p, err := exec.LookPath(name); err == nil {
+			return []string{p}
+		}
+	}
+	return nil
+}
+
+// systemOpen is the command that opens p with its default application.
+func systemOpen(p string) *exec.Cmd {
+	switch runtime.GOOS {
+	case "windows":
+		return exec.Command("rundll32", "url.dll,FileProtocolHandler", p)
+	case "darwin":
+		return exec.Command("open", p)
+	}
+	if os.Getenv("WSL_DISTRO_NAME") != "" {
+		if _, err := exec.LookPath("wslview"); err == nil {
+			return exec.Command("wslview", p)
+		}
+		if win, err := exec.Command("wslpath", "-w", p).Output(); err == nil {
+			return exec.Command("explorer.exe", strings.TrimSpace(string(win)))
+		}
+	}
+	return exec.Command("xdg-open", p)
+}
+
+// handleOpenFile opens a working-tree file in the editor (mode "editor"),
+// with the system default app ("system") or shows its folder ("folder").
+func (s *Server) handleOpenFile(w http.ResponseWriter, r *http.Request) {
+	g := s.ctx(r)
+	var body struct {
+		Path string `json:"path"`
+		Mode string `json:"mode"`
+		Line int    `json:"line"`
+	}
+	json.NewDecoder(r.Body).Decode(&body)
+	top, err := g.topLevel()
+	if err != nil {
+		jsonErr(w, 500, err.Error())
+		return
+	}
+	p, err := repoFile(top, body.Path)
+	if err != nil {
+		jsonErr(w, 400, err.Error())
+		return
+	}
+	if _, err := os.Stat(p); err != nil {
+		jsonErr(w, 404, "파일이 작업 트리에 없습니다: "+body.Path)
+		return
+	}
+
+	var cmd *exec.Cmd
+	used := ""
+	switch body.Mode {
+	case "folder":
+		cmd = systemOpen(filepath.Dir(p))
+		used = "folder"
+	case "system":
+		cmd = systemOpen(p)
+		used = "system"
+	default:
+		ed := g.editorCommand()
+		if ed == nil {
+			cmd = systemOpen(p)
+			used = "system"
+			break
+		}
+		args := append([]string{}, ed[1:]...)
+		base := strings.TrimSuffix(strings.ToLower(filepath.Base(ed[0])), filepath.Ext(ed[0]))
+		if body.Line > 0 && (base == "code" || base == "cursor" || base == "codium") {
+			args = append(args, "-g", fmt.Sprintf("%s:%d", p, body.Line))
+		} else {
+			args = append(args, p)
+		}
+		cmd = exec.Command(ed[0], args...)
+		used = strings.Join(ed, " ")
+	}
+	cmd.Dir = top
+	if err := cmd.Start(); err != nil {
+		jsonErr(w, 500, "실행 실패: "+err.Error())
+		return
+	}
+	go cmd.Wait() // reap; GUI editors detach or keep running on their own
+	jsonOK(w, map[string]string{"editor": used})
 }
 
 // ── Commit signing ────────────────────────────────────────────────────────────

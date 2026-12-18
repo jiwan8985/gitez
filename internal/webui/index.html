@@ -645,6 +645,7 @@ select.graph-fi{cursor:pointer}
     <div class="diff-panel" id="diff-main">
       <div class="diff-toolbar">
         <span class="diff-path" id="diffHdr">파일을 선택하면 diff가 표시됩니다</span>
+        <button class="mini-btn" id="diffOpenBtn" style="display:none" onclick="openFile(S.selFile,'editor')" title="에디터로 열기">📝 열기</button>
         <span class="diff-opts"></span>
         <span id="diff-staged-label" style="font-size:11px;color:var(--mt)"></span>
       </div>
@@ -1808,10 +1809,14 @@ async function loadDiff(path, staged){
   S.diffLang=detectLang(path);
   $('diffHdr').innerHTML=`<strong>${esc(basename(path))}</strong> <span style="color:var(--mt)">${esc(path)}</span>`;
   $('diff-staged-label').textContent=staged?'[staged]':'[unstaged]';
+  const f=(staged?S.staged:S.unstaged).find(x=>x.path===path);
+  const deleted=f&&(staged?f.xy[0]==='D':f.xy[1]==='D');
+  $('diffOpenBtn').style.display=deleted?'none':'';
   await showDiff('diffBody','/api/diff?path='+encodeURIComponent(path)+'&staged='+staged,{hunk:true,staged});
 }
 function clearDiff(){
   S.selFile=null;
+  $('diffOpenBtn').style.display='none';
   $('diffHdr').textContent='파일을 선택하면 diff가 표시됩니다';
   $('diff-staged-label').textContent='';
   $('diffBody').innerHTML='';
@@ -1961,6 +1966,9 @@ function histFileCtx(e,path){
   ctxPath=path;
   showCtx(e,[
     {label:basename(path),action:false},
+    '-',
+    {icon:'📝',label:'에디터로 열기 (현재 파일)',fn:'open-editor'},
+    {icon:'📁',label:'폴더 열기',fn:'open-folder'},
     '-',
     {icon:'📋',label:'File History',fn:'file-hist'},
     {icon:'👁',label:'Blame (diff view)',fn:'blame-file'},
@@ -2322,6 +2330,12 @@ async function ctxDo(fn){
     case'discard-file':      await discardFile(ctxPath); break;
     case'blame-file':        await loadBlame(ctxPath); break;
     case'file-hist':         await showFileHistory(ctxPath); break;
+    case'open-editor':       await openFile(ctxPath,'editor'); break;
+    case'open-system':       await openFile(ctxPath,'system'); break;
+    case'open-folder':       await openFile(ctxPath,'folder'); break;
+    case'ign-path':          await addToGitignore('path',ctxPath); break;
+    case'ign-ext':           await addToGitignore('ext',ctxPath); break;
+    case'ign-dir':           await addToGitignore('dir',ctxPath); break;
     case'br-switch':         await switchBranch(ctxBranch); break;
     case'br-merge':          showMergeModal(ctxBranch); break;
     case'br-rebase':         showRebaseModal(ctxBranch); break;
@@ -2363,6 +2377,13 @@ function commitCtx(e, hash){
 }
 function fileCtx(e, path, staged){
   ctxPath=path; ctxStaged=staged;
+  const f=(staged?S.staged:S.unstaged).find(x=>x.path===path);
+  const xy=f?f.xy:'';
+  const untracked=xy==='??', deleted=staged?xy[0]==='D':xy[1]==='D';
+  const isDir=path.endsWith('/');
+  const name=basename(path.replace(/\/$/,''));
+  const ext=!isDir&&name.lastIndexOf('.')>0?name.slice(name.lastIndexOf('.')+1):'';
+  const dir=path.replace(/\/$/,'').split('/').slice(0,-1).join('/');
   showCtx(e,[
     {label:basename(path),action:false},
     '-',
@@ -2370,12 +2391,57 @@ function fileCtx(e, path, staged){
       {icon:'↓',label:'Unstage',fn:'unstage-file'},
     ]:[
       {icon:'+',label:'Stage',fn:'stage-file'},
-      {icon:'✗',label:'Discard changes',fn:'discard-file',danger:true},
+      ...(untracked?[]:[{icon:'✗',label:'Discard changes',fn:'discard-file',danger:true}]),
     ]),
     '-',
+    ...(deleted?[]:[
+      {icon:'📝',label:'에디터로 열기',fn:'open-editor'},
+      ...(isDir?[]:[{icon:'🗂',label:'기본 앱으로 열기',fn:'open-system'}]),
+      {icon:'📁',label:'폴더 열기',fn:'open-folder'},
+      '-',
+    ]),
+    ...(untracked?[
+      {label:'.gitignore에 추가',action:false},
+      {icon:'🚫',label:(isDir?'이 폴더 ':'이 파일 ')+ignorePattern('path',path),fn:'ign-path'},
+      ...(ext?[{icon:'🚫',label:ignorePattern('ext',path)+' 전체',fn:'ign-ext'}]:[]),
+      ...(dir?[{icon:'🚫',label:'상위 폴더 '+ignorePattern('dir',path),fn:'ign-dir'}]:[]),
+      '-',
+    ]:[]),
     {icon:'👁',label:'Blame (diff view)',fn:'blame-file'},
     {icon:'📋',label:'File History',fn:'file-hist'},
   ]);
+}
+
+// ── .gitignore ───────────────────────────────────────────────────────────────
+// Escape characters that have a meaning in .gitignore patterns.
+function ignoreEscape(s){
+  return s.replace(/[\\*?\[\]]/g,'\\$&').replace(/^([#!])/,'\\$1').replace(/ $/,'\\ ');
+}
+// kind: 'path' (exactly this file/folder, anchored at the root), 'ext' (every
+// file with this extension), 'dir' (the folder holding it).
+function ignorePattern(kind,path){
+  const isDir=path.endsWith('/'), p=path.replace(/\/$/,'');
+  if(kind==='path') return '/'+ignoreEscape(p)+(isDir?'/':'');
+  if(kind==='ext') return '*.'+ignoreEscape(p.slice(p.lastIndexOf('.')+1));
+  return '/'+ignoreEscape(p.split('/').slice(0,-1).join('/'))+'/';
+}
+async function addToGitignore(kind,path){
+  const pattern=ignorePattern(kind,path);
+  try{
+    const r=await postApi('/api/gitignore',{pattern});
+    toast(r.added?`.gitignore에 추가: ${pattern}`:`이미 .gitignore에 있습니다: ${pattern}`,r.added?'ok':'info');
+    if(S.selFile===path) clearDiff();
+    await refresh();
+  }catch(e){toast(e.message,'err');}
+}
+
+// ── Open in editor / default app / folder ───────────────────────────────────
+async function openFile(path,mode,line){
+  if(!path) return;
+  try{
+    const r=await postApi('/api/open',{path,mode,line:line||0});
+    toast(r.editor==='folder'?'폴더 열림':r.editor==='system'?(mode==='editor'?'기본 앱으로 열림 (에디터를 찾지 못함 — git config gez.editor 로 지정)':'기본 앱으로 열림'):'에디터로 열림: '+r.editor,'ok');
+  }catch(e){toast('열기 실패: '+e.message,'err');}
 }
 
 async function loadBlame(path){

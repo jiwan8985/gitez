@@ -354,6 +354,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/commit/messages", s.handleCommitMessages)
 	mux.HandleFunc("GET /api/commit/check", s.handleCommitCheck)
 	mux.HandleFunc("GET /api/authors", s.handleAuthors)
+	mux.HandleFunc("POST /api/gitignore", s.handleGitignore)
+	mux.HandleFunc("POST /api/open", s.handleOpenFile)
 	mux.HandleFunc("GET /api/signing", s.handleSigningGet)
 	mux.HandleFunc("POST /api/signing", s.handleSigningSet)
 	mux.HandleFunc("POST /api/undo", s.handleUndo)
