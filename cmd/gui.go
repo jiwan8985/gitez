@@ -5,6 +5,7 @@ import (
 	"gez/internal/webui"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"time"
 
@@ -27,6 +28,7 @@ type guiOptions struct {
 	Host    string
 	Port    int
 	Token   string // fixed session token; empty = random per run
+	Root    string // --browse-root; empty = no restriction
 	Browser bool
 }
 
@@ -38,7 +40,8 @@ func guiOptionsFromFlags(cmd *cobra.Command) guiOptions {
 	if token == "" {
 		token = os.Getenv("GEZ_TOKEN")
 	}
-	return guiOptions{Host: host, Port: port, Token: token, Browser: !noBrowser}
+	root, _ := cmd.Flags().GetString("browse-root")
+	return guiOptions{Host: host, Port: port, Token: token, Root: root, Browser: !noBrowser}
 }
 
 // addGUIFlags registers the Web GUI flags on cmd.
@@ -46,6 +49,7 @@ func addGUIFlags(cmd *cobra.Command) {
 	cmd.Flags().IntP("port", "P", 7777, "HTTP 포트")
 	cmd.Flags().String("host", webui.DefaultHost, "바인딩 주소 (기본: 이 PC에서만 접속 가능. 0.0.0.0 = 외부 접속 허용)")
 	cmd.Flags().Bool("no-browser", false, "브라우저를 자동으로 열지 않음")
+	cmd.Flags().String("browse-root", "", "폴더 탐색·저장소 전환을 이 경로 이하로 제한 (기본: 제한 없음)")
 	cmd.Flags().String("token", "", "고정 접속 토큰 (기본: 실행마다 랜덤 생성, 환경변수 GEZ_TOKEN)")
 }
 
@@ -53,6 +57,14 @@ func runGUIFull(dir string, opt guiOptions) {
 	srv := webui.NewServer(dir, opt.Host, opt.Port)
 	if opt.Token != "" {
 		srv.Token = opt.Token
+	}
+	if opt.Root != "" {
+		root, err := filepath.Abs(opt.Root)
+		if err != nil {
+			fmt.Printf("--browse-root 경로 오류: %v\n", err)
+			os.Exit(1)
+		}
+		srv.BrowseRoot = root
 	}
 
 	// Browsers reach a wildcard bind through loopback; a specific address as given.

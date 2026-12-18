@@ -113,6 +113,9 @@ func (s *Server) workDir(r *http.Request) string {
 	if err != nil {
 		return s.Dir
 	}
+	if !s.withinBrowseRoot(abs) {
+		return s.Dir
+	}
 	// Validate that abs is a git repository
 	c := exec.Command("git", "-C", abs, "rev-parse", "--git-dir")
 	if err := c.Run(); err != nil {
@@ -179,6 +182,9 @@ type Server struct {
 	Host      string    // bind address; "127.0.0.1" by default (loopback only)
 	Port      int
 	Token     string    // session token required on every request (see security.go)
+	// BrowseRoot, when set, confines the folder browser and ?dir= repo switching
+	// to this directory tree. Empty means no restriction.
+	BrowseRoot string
 	GezBinary string    // path to the gez executable (for running built-in commands)
 	jobs      sync.Map  // map[string]*Job
 }
@@ -213,6 +219,28 @@ func (s *Server) ListenAndServe() error {
 // Addr returns the host:port the server listens on.
 func (s *Server) Addr() string {
 	return net.JoinHostPort(s.Host, strconv.Itoa(s.Port))
+}
+
+// withinBrowseRoot reports whether path lies inside BrowseRoot (always true
+// when no root is set). Symlinks are resolved so a link cannot escape the root.
+func (s *Server) withinBrowseRoot(path string) bool {
+	if s.BrowseRoot == "" {
+		return true
+	}
+	root := resolvePath(s.BrowseRoot)
+	rel, err := filepath.Rel(root, resolvePath(path))
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel)
+}
+
+func resolvePath(p string) string {
+	p = filepath.Clean(p)
+	if r, err := filepath.EvalSymlinks(p); err == nil {
+		return r
+	}
+	return p
 }
 
 // IsLoopback reports whether the server is reachable only from this machine.
@@ -1606,7 +1634,9 @@ func (s *Server) handleClean(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 	path := r.URL.Query().Get("path")
 	if path == "" {
-		if home, err := os.UserHomeDir(); err == nil {
+		if s.BrowseRoot != "" {
+			path = s.BrowseRoot
+		} else if home, err := os.UserHomeDir(); err == nil {
 			path = home
 		} else {
 			path = "/"
@@ -1624,6 +1654,10 @@ func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		jsonErr(w, 400, err.Error())
+		return
+	}
+	if !s.withinBrowseRoot(abs) {
+		jsonErr(w, 403, "outside browse root: "+s.BrowseRoot)
 		return
 	}
 	entries, err := os.ReadDir(abs)
@@ -1653,7 +1687,7 @@ func (s *Server) handleBrowse(w http.ResponseWriter, r *http.Request) {
 		dirs = append(dirs, browseEntry{Name: name, Path: fullPath, IsGit: isGit})
 	}
 	parent := filepath.Dir(abs)
-	if parent == abs {
+	if parent == abs || !s.withinBrowseRoot(parent) {
 		parent = ""
 	}
 	cmd := exec.Command("git", "-C", abs, "rev-parse", "--git-dir")
