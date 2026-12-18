@@ -3,11 +3,9 @@ package cmd
 import (
 	"fmt"
 	"gez/internal/webui"
-	"net"
 	"os"
 	"os/exec"
 	"runtime"
-	"strconv"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -28,6 +26,7 @@ var guiCmd = &cobra.Command{
 type guiOptions struct {
 	Host    string
 	Port    int
+	Token   string // fixed session token; empty = random per run
 	Browser bool
 }
 
@@ -35,7 +34,11 @@ func guiOptionsFromFlags(cmd *cobra.Command) guiOptions {
 	host, _ := cmd.Flags().GetString("host")
 	port, _ := cmd.Flags().GetInt("port")
 	noBrowser, _ := cmd.Flags().GetBool("no-browser")
-	return guiOptions{Host: host, Port: port, Browser: !noBrowser}
+	token, _ := cmd.Flags().GetString("token")
+	if token == "" {
+		token = os.Getenv("GEZ_TOKEN")
+	}
+	return guiOptions{Host: host, Port: port, Token: token, Browser: !noBrowser}
 }
 
 // addGUIFlags registers the Web GUI flags on cmd.
@@ -43,18 +46,24 @@ func addGUIFlags(cmd *cobra.Command) {
 	cmd.Flags().IntP("port", "P", 7777, "HTTP 포트")
 	cmd.Flags().String("host", webui.DefaultHost, "바인딩 주소 (기본: 이 PC에서만 접속 가능. 0.0.0.0 = 외부 접속 허용)")
 	cmd.Flags().Bool("no-browser", false, "브라우저를 자동으로 열지 않음")
+	cmd.Flags().String("token", "", "고정 접속 토큰 (기본: 실행마다 랜덤 생성, 환경변수 GEZ_TOKEN)")
 }
 
 func runGUIFull(dir string, opt guiOptions) {
 	srv := webui.NewServer(dir, opt.Host, opt.Port)
+	if opt.Token != "" {
+		srv.Token = opt.Token
+	}
 
 	// Browsers reach a wildcard bind through loopback; a specific address as given.
 	browseHost := srv.Host
 	if browseHost == "0.0.0.0" || browseHost == "::" {
 		browseHost = webui.DefaultHost
 	}
-	addr := "http://" + net.JoinHostPort(browseHost, strconv.Itoa(srv.Port))
+	addr := srv.URL(browseHost)
 	fmt.Printf("\n  gez GUI  →  %s\n\n", addr)
+	fmt.Printf("  이 주소(토큰 포함)로만 접속할 수 있습니다. 다른 사람과 공유하지 마세요.\n")
+	fmt.Printf("  스크립트에서는 %s 헤더로 토큰을 보내세요.\n\n", webui.TokenHeader)
 	if !srv.IsLoopback() {
 		fmt.Printf("  ⚠  %s 에 바인딩됨 — 같은 네트워크의 다른 기기에서도 접속할 수 있습니다.\n\n", srv.Addr())
 	}

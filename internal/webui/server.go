@@ -177,6 +177,7 @@ type Server struct {
 	Dir       string
 	Host      string    // bind address; "127.0.0.1" by default (loopback only)
 	Port      int
+	Token     string    // session token required on every request (see security.go)
 	GezBinary string    // path to the gez executable (for running built-in commands)
 	jobs      sync.Map  // map[string]*Job
 }
@@ -194,7 +195,7 @@ func NewServer(dir, host string, port int) *Server {
 	if host == "" {
 		host = DefaultHost
 	}
-	s := &Server{Dir: abs, Host: host, Port: port}
+	s := &Server{Dir: abs, Host: host, Port: port, Token: NewToken()}
 	if exe, err := os.Executable(); err == nil {
 		s.GezBinary = exe
 	} else {
@@ -282,7 +283,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/clean", s.handleClean)
 	mux.HandleFunc("POST /api/branch/from-commit", s.handleBranchFromCommit)
 
-	return mux
+	return s.withSecurity(mux)
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -1020,7 +1021,6 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.Header().Set("X-Accel-Buffering", "no")
-	w.Header().Set("Access-Control-Allow-Origin", "*")
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
