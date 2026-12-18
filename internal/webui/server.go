@@ -580,21 +580,31 @@ func (s *Server) handleDiff(w http.ResponseWriter, r *http.Request) {
 	if rejectOptionArgs(w, hash) {
 		return
 	}
+	// ?ws=1 ignores whitespace changes (git -w). Such a diff cannot be applied
+	// back as a patch, so the GUI disables hunk/line staging while it is on.
+	var ws []string
+	if r.URL.Query().Get("ws") == "1" {
+		ws = []string{"-w"}
+	}
+	cmd := func(args ...string) []string {
+		return append(append(args[:1:1], ws...), args[1:]...)
+	}
+
 	var out string
 	var err error
 	switch {
 	case hash != "" && path != "":
-		out, err = g.run("show", hash, "--", path)
+		out, err = g.run(cmd("show", hash, "--", path)...)
 	case hash != "":
-		out, err = g.run("show", hash)
+		out, err = g.run(cmd("show", hash)...)
 	case path == "" && staged:
-		out, err = g.run("diff", "--cached")
+		out, err = g.run(cmd("diff", "--cached")...)
 	case path == "" && !staged:
-		out, err = g.run("diff")
+		out, err = g.run(cmd("diff")...)
 	case staged:
-		out, err = g.run("diff", "--cached", "--", path)
+		out, err = g.run(cmd("diff", "--cached", "--", path)...)
 	default:
-		out, err = g.run("diff", "--", path)
+		out, err = g.run(cmd("diff", "--", path)...)
 	}
 	if err != nil {
 		out = err.Error()
@@ -991,7 +1001,11 @@ func (s *Server) handleStashShow(w http.ResponseWriter, r *http.Request) {
 	if rejectOptionArgs(w, ref) {
 		return
 	}
-	out, err := g.run("stash", "show", "-p", ref)
+	args := []string{"stash", "show", "-p"}
+	if r.URL.Query().Get("ws") == "1" {
+		args = append(args, "-w")
+	}
+	out, err := g.run(append(args, ref)...)
 	if err != nil {
 		jsonErr(w, 500, err.Error())
 		return

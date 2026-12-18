@@ -184,6 +184,13 @@ header{display:flex;align-items:center;gap:6px;padding:0 14px;height:44px;
 .conf-sep{background:#1a1a2a}.conf-sep .lc{color:#9090ff}
 .conf-theirs{background:#2a1a0a}.conf-theirs .lc{color:#ffa040}
 .diff-hunk-hdr .ibt{opacity:0;transition:opacity .1s}
+.diff-opts{display:flex;align-items:center;gap:10px;flex-shrink:0;font-size:11px;color:var(--mt)}
+.diff-opts label{display:flex;align-items:center;gap:4px;cursor:pointer;user-select:none;white-space:nowrap}
+.diff-opts label:hover{color:var(--tx)}
+.diff-opts input{margin:0}
+.diff-note{padding:5px 12px;font-size:11px;color:var(--yw,#d29922);background:var(--sf2);border-bottom:1px solid var(--bd)}
+.wd-add{background:rgba(46,160,67,.45);border-radius:2px}
+.wd-del{background:rgba(248,81,73,.45);border-radius:2px}
 .diff-hunk-hdr:hover .ibt{opacity:1}
 
 /* Commit box */
@@ -597,6 +604,7 @@ select.graph-fi{cursor:pointer}
     <div class="diff-panel" id="diff-main">
       <div class="diff-toolbar">
         <span class="diff-path" id="diffHdr">파일을 선택하면 diff가 표시됩니다</span>
+        <span class="diff-opts"></span>
         <span id="diff-staged-label" style="font-size:11px;color:var(--mt)"></span>
       </div>
       <div class="diff-body" id="diffBody"></div>
@@ -660,6 +668,7 @@ select.graph-fi{cursor:pointer}
       <div class="hist-diff">
         <div class="diff-toolbar">
           <span class="diff-path" id="histHdr">커밋을 선택하면 변경사항이 표시됩니다</span>
+        <span class="diff-opts"></span>
         </div>
         <div class="diff-body" id="histBody"></div>
       </div>
@@ -725,6 +734,7 @@ select.graph-fi{cursor:pointer}
     <div class="diff-panel">
       <div class="diff-toolbar">
         <span class="diff-path" id="stashDiffHdr">stash를 선택하면 변경사항이 표시됩니다</span>
+        <span class="diff-opts"></span>
       </div>
       <div class="diff-body" id="stashDiffBody"></div>
     </div>
@@ -783,6 +793,7 @@ select.graph-fi{cursor:pointer}
       <div class="hist-diff" style="flex:1;display:flex;flex-direction:column;overflow:hidden">
         <div class="diff-toolbar">
           <span class="diff-path" id="graphHdr">커밋을 선택하면 변경사항이 표시됩니다</span>
+        <span class="diff-opts"></span>
         </div>
         <div class="diff-body" id="graphBody"></div>
       </div>
@@ -1205,6 +1216,7 @@ async function init(){
   // Check if URL has ?dir= param (from workspace project link)
   const urlDir=new URLSearchParams(location.search).get('dir');
   if(urlDir) S.dir=urlDir;
+  renderDiffOpts();
 
   await refresh();
   loadHistory();
@@ -1340,112 +1352,191 @@ function parseHunkHdr(line){
   return m?{old:parseInt(m[1]),nw:parseInt(m[2])}:null;
 }
 
+// ─── Diff options (persisted) ───────────────────────────────────────────────
+// ws: ignore whitespace (server-side git -w) · word: intra-line word highlight
+const DOPT=Object.assign({ws:false,word:true},JSON.parse(localStorage.getItem('gez.diffopts')||'{}'));
+const diffModels={};   // cid -> {items,hunks,opts,text}
+const diffLoaders={};  // cid -> () => reload (refetch, needed when ws changes)
+
+function setDiffOpt(k,v){
+  DOPT[k]=v;
+  localStorage.setItem('gez.diffopts',JSON.stringify(DOPT));
+  renderDiffOpts();
+  if(k==='ws') Object.values(diffLoaders).forEach(f=>f());
+  else Object.entries(diffModels).forEach(([cid,m])=>renderDiff(cid,m.text,m.opts));
+}
+function renderDiffOpts(){
+  document.querySelectorAll('.diff-opts').forEach(el=>{
+    el.innerHTML=`
+      <label title="공백만 바뀐 줄 무시 (git diff -w)"><input type="checkbox" ${DOPT.ws?'checked':''} onchange="setDiffOpt('ws',this.checked)">공백 무시</label>
+      <label title="바뀐 줄에서 달라진 단어 강조"><input type="checkbox" ${DOPT.word?'checked':''} onchange="setDiffOpt('word',this.checked)">단어 강조</label>`;
+  });
+}
+
+// Fetch a diff and render it into cid, remembering how to reload it.
+async function showDiff(cid, url, opts){
+  diffLoaders[cid]=()=>showDiff(cid,url,opts);
+  $(cid).innerHTML='<div class="empty">로딩 중...</div>';
+  try{
+    const r=await api(url+(DOPT.ws?(url.includes('?')?'&':'?')+'ws=1':''));
+    renderDiff(cid,r.content,opts);
+  }catch(e){
+    $(cid).innerHTML=`<div class="empty" style="color:var(--rd)">${esc(e.message)}</div>`;
+  }
+}
+function forgetDiff(cid){delete diffModels[cid];delete diffLoaders[cid];}
+
+// Parse unified diff text into render items and per-hunk patch data.
+// item.t: 'file' | 'meta' | 'hunk' | 'line'
+// line.kind: 'add' | 'del' | 'ctx' | 'conf' | 'nonl'
+function parseDiff(text, defLang){
+  const items=[], hunks=[];
+  let fh=[], inFH=false, h=null, oldL=0, nwL=0, lang=defLang||'';
+  const FH=/^(index |--- |\+\+\+ |new file|deleted file|old mode|new mode|rename |similarity|dissimilarity|copy |Binary)/;
+  for(const ln of text.split('\n')){
+    if(ln.startsWith('diff --git')||ln.startsWith('diff --cc')){
+      fh=[ln]; inFH=true; h=null; items.push({t:'file',text:ln}); continue;
+    }
+    if(inFH&&FH.test(ln)){
+      fh.push(ln); items.push({t:'meta',text:ln});
+      const m=ln.match(/^(?:---|\+\+\+) (?:[ab]\/)?(.+)$/);
+      if(m&&m[1]!=='/dev/null') lang=detectLang(m[1]);
+      if(ln.startsWith('+++ ')) inFH=false;
+      continue;
+    }
+    if(ln.startsWith('@@')){
+      inFH=false;
+      const hd=parseHunkHdr(ln);
+      if(hd){oldL=hd.old;nwL=hd.nw;}
+      h={idx:hunks.length, header:ln, fh:fh.join('\n')+'\n', lines:[]};
+      hunks.push(h); items.push({t:'hunk',hunk:h});
+      continue;
+    }
+    if(!h||inFH){ if(ln!=='') items.push({t:'meta',text:ln}); continue; }
+    if(ln==='') continue; // trailing newline of the whole diff
+    let it;
+    if(/^[ +-]{0,2}(<{7}( |$)|={7}$|>{7}( |$))/.test(ln)){ // conflict markers (also in --cc diffs)
+      it={kind:'conf',old:null,nw:null,text:ln};
+    }else if(ln[0]==='+'){ it={kind:'add',old:null,nw:nwL++,text:ln.slice(1)}; }
+    else if(ln[0]==='-'){ it={kind:'del',old:oldL++,nw:null,text:ln.slice(1)}; }
+    else if(ln[0]==='\\'){ it={kind:'nonl',old:null,nw:null,text:ln}; }
+    else { it={kind:'ctx',old:oldL++,nw:nwL++,text:ln.slice(1)}; }
+    Object.assign(it,{t:'line',raw:ln,lang,hunk:h,li:h.lines.length});
+    h.lines.push(ln); items.push(it);
+  }
+  return {items,hunks};
+}
+
+// ─── Word-level highlight ───────────────────────────────────────────────────
+const WORD_RE=/[\p{L}\p{N}_]+|\s+|[^\p{L}\p{N}_\s]/gu;
+// Returns changed char ranges {a:[[s,e]...], b:[[s,e]...]} or null when the
+// lines are too different (or too long) for word highlighting to help.
+function wordDiff(a,b){
+  const ta=a.match(WORD_RE)||[], tb=b.match(WORD_RE)||[];
+  if(!ta.length||!tb.length||ta.length*tb.length>40000) return null;
+  const n=ta.length, m=tb.length, dp=Array.from({length:n+1},()=>new Uint16Array(m+1));
+  for(let i=n-1;i>=0;i--)for(let j=m-1;j>=0;j--)
+    dp[i][j]=ta[i]===tb[j]?dp[i+1][j+1]+1:Math.max(dp[i+1][j],dp[i][j+1]);
+  const keepA=new Array(n).fill(false), keepB=new Array(m).fill(false);
+  let common=0;
+  for(let i=0,j=0;i<n&&j<m;){
+    if(ta[i]===tb[j]){keepA[i]=keepB[j]=true;common+=ta[i].trim()?ta[i].length:0;i++;j++;}
+    else if(dp[i+1][j]>=dp[i][j+1])i++; else j++;
+  }
+  const solid=s=>s.replace(/\s+/g,'').length;
+  if(common<0.3*Math.max(solid(a),solid(b))) return null;
+  const ranges=(toks,keep)=>{
+    const out=[]; let pos=0;
+    toks.forEach((t,i)=>{
+      if(!keep[i]){ if(out.length&&out[out.length-1][1]===pos) out[out.length-1][1]+=t.length; else out.push([pos,pos+t.length]); }
+      pos+=t.length;
+    });
+    return out;
+  };
+  return {a:ranges(ta,keepA), b:ranges(tb,keepB)};
+}
+// Wrap text-character ranges of an HTML string (from hlLine) in <span class=cls>,
+// splitting at existing tags so the markup stays well-nested.
+function wrapRanges(html,ranges,cls){
+  if(!ranges||!ranges.length) return html;
+  const re=/(<[^>]+>)|(&[a-zA-Z#0-9]+;)|([^<&])/g;
+  let out='', pos=0, ri=0, open=false, m;
+  while((m=re.exec(html))){
+    if(m[1]){ if(open){out+='</span>';open=false;} out+=m[1]; continue; }
+    while(ri<ranges.length&&pos>=ranges[ri][1]) ri++;
+    const inside=ri<ranges.length&&pos>=ranges[ri][0];
+    if(inside&&!open){out+=`<span class="${cls}">`;open=true;}
+    else if(!inside&&open){out+='</span>';open=false;}
+    out+=m[2]||m[3]; pos++;
+  }
+  if(open) out+='</span>';
+  return out;
+}
+// Pair each run of deleted lines with the following run of added lines.
+function markWordDiffs(items){
+  for(let i=0;i<items.length;){
+    const isK=(x,k)=>x&&x.t==='line'&&x.kind===k;
+    if(!isK(items[i],'del')){i++;continue;}
+    let j=i; while(isK(items[j],'del')) j++;
+    let k=j; while(isK(items[k],'add')) k++;
+    for(let p=0;p<Math.min(j-i,k-j);p++){
+      const r=wordDiff(items[i+p].text,items[j+p].text);
+      if(r){items[i+p].wr=r.a;items[j+p].wr=r.b;}
+    }
+    i=Math.max(k,i+1);
+  }
+}
+function lineHtml(it){
+  let h=hlLine(it.text,it.lang);
+  if(DOPT.word&&it.wr) h=wrapRanges(h,it.wr,it.kind==='add'?'wd-add':'wd-del');
+  return h||'\u00a0';
+}
+
+// ─── Render ─────────────────────────────────────────────────────────────────
+// opts.hunk: show hunk stage/unstage buttons · opts.staged: diff is of the index
 function renderDiff(cid, text, opts){
   opts=opts||{};
   const el=$(cid);
-  if(!text||!text.trim()){el.innerHTML='<div class="empty">변경사항 없음</div>';return;}
-  hunkReg.length=0;
-  let curLang=opts.lang||S.diffLang||'';
-  const lines=text.split('\n');
+  if(!text||!text.trim()){ delete diffModels[cid]; el.innerHTML='<div class="empty">변경사항 없음</div>'; return; }
+  const model=parseDiff(text, opts.lang||S.diffLang||'');
+  model.opts=opts; model.text=text;
+  diffModels[cid]=model;
+  if(DOPT.word) markWordDiffs(model.items);
+  const canStage=opts.hunk&&!DOPT.ws;
   let html='';
-  let fhBuf=[];
-  let hBuf=[], hIdx=-1;
-  let inFH=false, oldL=0, nwL=0;
-
-  function flushH(){
-    if(hIdx>=0&&hBuf.length>0) hunkReg[hIdx].hunk=hBuf.join('\n')+'\n';
-    hBuf=[]; hIdx=-1;
-  }
-
-  for(let i=0;i<lines.length;i++){
-    const ln=lines[i];
-
-    if(ln.startsWith('diff --git')){
-      flushH(); fhBuf=[ln]; inFH=true;
-      html+=`<div class="diff-meta file-sep">${esc(ln)}</div>`;
-
-    }else if(inFH&&(ln.startsWith('index ')||ln.startsWith('--- ')||ln.startsWith('+++ ')||
-        ln.startsWith('new file')||ln.startsWith('deleted file')||ln.startsWith('old mode')||
-        ln.startsWith('new mode')||ln.startsWith('rename')||ln.startsWith('similarity')||
-        ln.startsWith('Binary'))){
-      fhBuf.push(ln);
-      html+=`<div class="diff-meta">${esc(ln)}</div>`;
-      if(ln.startsWith('+++ ')){
-        // Auto-detect language from diff file path (e.g. "+++ b/main.go")
-        const fp=ln.replace(/^\+\+\+ [ab]\//,'').replace(/^\+\+\+ /,'');
-        curLang=detectLang(fp);
-        inFH=false;
-      }
-
-    }else if(ln.startsWith('@@')){
-      flushH(); inFH=false;
-      const hdr=parseHunkHdr(ln);
-      if(hdr){oldL=hdr.old;nwL=hdr.nw;}
-      if(opts.hunk){
-        const idx=hunkReg.length;
-        hunkReg.push({fh:fhBuf.join('\n')+'\n',hunk:''});
-        hIdx=idx; hBuf=[ln];
-        const lbl=opts.staged?'↓ Unstage Hunk':'+ Stage Hunk';
-        const cls=opts.staged?'un':'st';
-        html+=`<div class="diff-hunk-hdr">
-          <span class="diff-hunk-text">${esc(ln)}</span>
-          <button class="ibt ${cls}" onclick="event.stopPropagation();applyHunk(${idx},${!!opts.staged})">${lbl}</button>
-        </div>`;
-      }else{
-        html+=`<div class="diff-hunk-hdr"><span class="diff-hunk-text">${esc(ln)}</span></div>`;
-      }
-
-    }else if(ln.startsWith('<<<<<<<')||ln.startsWith('=======')||ln.startsWith('>>>>>>>')){
-      if(hIdx>=0)hBuf.push(ln);
-      const cls=ln.startsWith('<<<<<<<')?'conf-ours':ln.startsWith('=======')?'conf-sep':'conf-theirs';
-      html+=`<div class="diff-line ${cls}">
-        <span class="ln"></span><span class="ln"></span>
-        <span class="lm">!</span><span class="lc">${esc(ln)}</span>
-      </div>`;
-
-    }else if(!inFH&&ln.startsWith('+')&&!ln.startsWith('+++')){
-      if(hIdx>=0)hBuf.push(ln);
-      html+=`<div class="diff-line add">
-        <span class="ln"></span><span class="ln">${nwL++}</span>
-        <span class="lm" style="color:var(--gn)">+</span>
-        <span class="lc">${hlLine(ln.slice(1),curLang)||'\u00a0'}</span>
-      </div>`;
-
-    }else if(!inFH&&ln.startsWith('-')&&!ln.startsWith('---')){
-      if(hIdx>=0)hBuf.push(ln);
-      html+=`<div class="diff-line del">
-        <span class="ln">${oldL++}</span><span class="ln"></span>
-        <span class="lm" style="color:var(--rd)">-</span>
-        <span class="lc">${hlLine(ln.slice(1),curLang)||'\u00a0'}</span>
-      </div>`;
-
-    }else if(!inFH&&ln.startsWith('\\')){
-      if(hIdx>=0)hBuf.push(ln);
-      html+=`<div class="diff-meta" style="color:var(--mt);padding-left:92px">${esc(ln)}</div>`;
-
-    }else if(!inFH){
-      if(hIdx>=0)hBuf.push(ln);
-      const skip=ln===''||ln==='\ No newline at end of file';
-      if(!skip){
-        html+=`<div class="diff-line">
-          <span class="ln">${oldL++}</span><span class="ln">${nwL++}</span>
-          <span class="lm"> </span>
-          <span class="lc">${hlLine(ln.slice(1),curLang)||'\u00a0'}</span>
-        </div>`;
-      }
-    }else{
-      html+=`<div class="diff-meta">${esc(ln)}</div>`;
+  if(opts.hunk&&DOPT.ws) html+=`<div class="diff-note">공백 무시 중에는 hunk 단위 stage를 사용할 수 없습니다</div>`;
+  for(const it of model.items){
+    if(it.t==='file'){ html+=`<div class="diff-meta file-sep">${esc(it.text)}</div>`; continue; }
+    if(it.t==='meta'){ html+=`<div class="diff-meta">${esc(it.text)}</div>`; continue; }
+    if(it.t==='hunk'){
+      const btn=canStage
+        ?`<button class="ibt ${opts.staged?'un':'st'}" onclick="event.stopPropagation();applyHunk(${jsAttr(cid)},${it.hunk.idx},${!!opts.staged})">${opts.staged?'↓ Unstage Hunk':'+ Stage Hunk'}</button>`:'';
+      html+=`<div class="diff-hunk-hdr"><span class="diff-hunk-text">${esc(it.hunk.header)}</span>${btn}</div>`;
+      continue;
     }
+    if(it.kind==='nonl'){ html+=`<div class="diff-meta" style="color:var(--mt);padding-left:92px">${esc(it.text)}</div>`; continue; }
+    if(it.kind==='conf'){
+      const c=/<<<<<<</.test(it.raw)?'conf-ours':/=======/.test(it.raw)?'conf-sep':'conf-theirs';
+      html+=`<div class="diff-line ${c}"><span class="ln"></span><span class="ln"></span><span class="lm">!</span><span class="lc">${esc(it.raw)}</span></div>`;
+      continue;
+    }
+    const mark=it.kind==='add'?'+':it.kind==='del'?'-':' ';
+    const mcol=it.kind==='add'?' style="color:var(--gn)"':it.kind==='del'?' style="color:var(--rd)"':'';
+    html+=`<div class="diff-line${it.kind==='ctx'?'':' '+it.kind}">
+      <span class="ln">${it.old??''}</span><span class="ln">${it.nw??''}</span>
+      <span class="lm"${mcol}>${mark}</span><span class="lc">${lineHtml(it)}</span>
+    </div>`;
   }
-  flushH();
   el.innerHTML=html;
 }
 
-async function applyHunk(idx, unstage){
-  const e=hunkReg[idx];
-  if(!e||!e.hunk){toast('헝크 비어있음','err');return;}
+function hunkPatch(h){ return h.fh+h.header+'\n'+h.lines.join('\n')+'\n'; }
+
+async function applyHunk(cid, idx, unstage){
+  const m=diffModels[cid], h=m&&m.hunks[idx];
+  if(!h||!h.lines.length){toast('헝크 비어있음','err');return;}
   try{
-    await postApi('/api/stage/hunk',{patch:e.fh+e.hunk,unstage});
+    await postApi('/api/stage/hunk',{patch:hunkPatch(h),unstage});
     await refresh();
     toast(unstage?'헝크 언스테이지됨':'헝크 스테이지됨','ok');
     if(S.selFile) await loadDiff(S.selFile,S.selStaged);
@@ -1464,19 +1555,14 @@ async function loadDiff(path, staged){
   S.diffLang=detectLang(path);
   $('diffHdr').innerHTML=`<strong>${esc(basename(path))}</strong> <span style="color:var(--mt)">${esc(path)}</span>`;
   $('diff-staged-label').textContent=staged?'[staged]':'[unstaged]';
-  $('diffBody').innerHTML='<div class="empty">로딩 중...</div>';
-  try{
-    const r=await api('/api/diff?path='+encodeURIComponent(path)+'&staged='+staged);
-    renderDiff('diffBody',r.content,{hunk:true,staged});
-  }catch(e){
-    $('diffBody').innerHTML=`<div class="empty" style="color:var(--rd)">${esc(e.message)}</div>`;
-  }
+  await showDiff('diffBody','/api/diff?path='+encodeURIComponent(path)+'&staged='+staged,{hunk:true,staged});
 }
 function clearDiff(){
   S.selFile=null;
   $('diffHdr').textContent='파일을 선택하면 diff가 표시됩니다';
   $('diff-staged-label').textContent='';
   $('diffBody').innerHTML='';
+  forgetDiff('diffBody');
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -1497,7 +1583,7 @@ function renderStashTab(){
   if(!S.stashes.length){
     el.innerHTML='<div class="empty">stash 없음</div>';
     $('stashDiffHdr').textContent='stash를 선택하면 변경사항이 표시됩니다';
-    $('stashDiffBody').innerHTML='';
+    $('stashDiffBody').innerHTML=''; forgetDiff('stashDiffBody');
     return;
   }
   el.innerHTML=S.stashes.map((s,i)=>`
@@ -1590,13 +1676,7 @@ async function selectCommit(hash){
 
   // Load full diff
   $('histHdr').innerHTML=`commit <strong style="color:var(--ac)">${esc(hash.slice(0,12))}</strong>`;
-  $('histBody').innerHTML='<div class="empty">로딩 중...</div>';
-  try{
-    const r=await api('/api/diff?hash='+encodeURIComponent(hash));
-    renderDiff('histBody',r.content,{});
-  }catch(e){
-    $('histBody').innerHTML=`<div class="empty" style="color:var(--rd)">${esc(e.message)}</div>`;
-  }
+  await showDiff('histBody','/api/diff?hash='+encodeURIComponent(hash),{});
 }
 
 async function loadCommitFiles(hash){
@@ -1634,13 +1714,7 @@ function histFileCtx(e,path){
 async function selCommitFile(path, hash){
   S.selCommitFile=path; S.diffLang=detectLang(path); renderCommitFiles();
   $('histHdr').innerHTML=`<strong>${esc(basename(path))}</strong> <span style="color:var(--mt)">${esc(path)}</span>  <span style="color:var(--mt)">@</span> <span style="color:var(--ac);font-family:var(--mono)">${hash.slice(0,8)}</span>`;
-  $('histBody').innerHTML='<div class="empty">로딩 중...</div>';
-  try{
-    const r=await api('/api/diff?hash='+encodeURIComponent(hash)+'&path='+encodeURIComponent(path));
-    renderDiff('histBody',r.content,{});
-  }catch(e){
-    $('histBody').innerHTML=`<div class="empty" style="color:var(--rd)">${esc(e.message)}</div>`;
-  }
+  await showDiff('histBody','/api/diff?hash='+encodeURIComponent(hash)+'&path='+encodeURIComponent(path),{});
 }
 
 async function cherryPickSelected(){
@@ -2051,6 +2125,7 @@ function fileCtx(e, path, staged){
 async function loadBlame(path){
   $('diffHdr').innerHTML=`<strong style="color:var(--pu)">blame</strong> <span style="color:var(--mt)">${esc(path)}</span>`;
   $('diff-staged-label').textContent='';
+  forgetDiff('diffBody');
   $('diffBody').innerHTML='<div class="empty">로딩 중...</div>';
   try{
     const r=await api('/api/blame?path='+encodeURIComponent(path));
@@ -2375,17 +2450,7 @@ async function doPullConfirmed(){
 // ═══════════════════════════════════════════════════════════════════════════════
 async function loadStashDiff(ref){
   $('stashDiffHdr').innerHTML=`<strong style="color:var(--pu)">${esc(ref)}</strong>`;
-  $('stashDiffBody').innerHTML='<div class="empty">로딩 중...</div>';
-  try{
-    const r=await api('/api/stash/show?ref='+encodeURIComponent(ref));
-    if(!r.content.trim()){
-      $('stashDiffBody').innerHTML='<div class="empty">변경사항 없음</div>';
-      return;
-    }
-    renderDiff('stashDiffBody',r.content,{});
-  }catch(e){
-    $('stashDiffBody').innerHTML=`<div class="empty" style="color:var(--rd)">${esc(e.message)}</div>`;
-  }
+  await showDiff('stashDiffBody','/api/stash/show?ref='+encodeURIComponent(ref),{});
 }
 
 // ═══════════════════════════════════════════════════════════════════════════════
@@ -2664,13 +2729,7 @@ async function selectGraphCommit(hash){
     $('gcd-body').style.display='none';
   }
   $('graphHdr').innerHTML=`commit <strong style="color:var(--ac)">${esc(hash.slice(0,12))}</strong>`;
-  $('graphBody').innerHTML='<div class="empty">로딩 중...</div>';
-  try{
-    const r=await api('/api/diff?hash='+encodeURIComponent(hash));
-    renderDiff('graphBody',r.content,{});
-  }catch(e){
-    $('graphBody').innerHTML=`<div class="empty" style="color:var(--rd)">${esc(e.message)}</div>`;
-  }
+  await showDiff('graphBody','/api/diff?hash='+encodeURIComponent(hash),{});
 }
 
 async function cherryPickGraph(){
