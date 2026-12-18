@@ -62,31 +62,35 @@
 | S6 | `/api/browse` 경로 제한 없음 | `handleBrowse` | 파일시스템 디렉터리 구조 노출 |
 | S7 | DNS rebinding 방어 없음 | 전체 | 공격자 도메인을 127.0.0.1로 재바인딩해 동일 출처로 위장 |
 
-#### 구현 사양
+#### 구현 사양 — ✅ 완료 (develop)
 
-- [ ] **바인딩**: 기본 `127.0.0.1:<port>`. `--host 0.0.0.0` 지정 시에만 외부 허용 + 시작 시 경고 출력
-- [ ] **세션 토큰**
+- [x] **바인딩**: 기본 `127.0.0.1:<port>`. `--host 0.0.0.0` 지정 시에만 외부 허용 + 시작 시 경고 출력
+- [x] **세션 토큰**
   - 시작 시 `crypto/rand` 32바이트 → hex 토큰 생성
   - 브라우저는 `http://127.0.0.1:7777/?token=<t>`로 열고, 첫 요청에서 `HttpOnly; SameSite=Strict` 쿠키로 교환 후 URL에서 토큰 제거(리다이렉트)
   - 모든 `/api/*`는 쿠키 또는 `X-Gez-Token` 헤더 검증, 실패 시 401
   - `--token <값>` / `GEZ_TOKEN` 환경변수로 고정 토큰 허용 (스크립트 연동용)
-- [ ] **Host 검증**: `Host` 헤더가 `127.0.0.1:<port>` / `localhost:<port>` / `--host` 값이 아니면 403 (S7 차단)
-- [ ] **Origin 검증**: 상태 변경 요청(POST/DELETE)은 `Origin`이 자기 자신이 아니면 403
-- [ ] **Content-Type 강제**: POST/DELETE는 `application/json`만 허용 → 단순 요청 CSRF 차단
-- [ ] **CORS 헤더 제거**: `Access-Control-Allow-Origin: *` 삭제
-- [ ] **`/api/run` 축소**
+- [x] **Host 검증**: loopback 바인딩 시 `Host` 헤더가 `127.0.0.1` / `localhost` / `[::1]` + 포트가 아니면 403 (S7 차단). `--host`로 외부 바인딩 시에는 토큰으로만 인증
+- [x] **Origin 검증**: 상태 변경 요청(POST/DELETE)은 `Origin`이 자기 자신이 아니면 403
+- [x] **Content-Type 강제**: POST/DELETE는 `application/json`만 허용 → 단순 요청 CSRF 차단
+- [x] **CORS 헤더 제거**: `Access-Control-Allow-Origin: *` 삭제
+- [x] **`/api/run` 축소**
   - `shell` 타입 제거 (커스텀 명령은 `custom` 타입으로 이름만 받아 실행)
-  - `git` 타입은 허용 서브커맨드 목록(allowlist)으로 제한
+  - `git` 타입도 제거 (프론트엔드 미사용 — 개별 API가 필요한 git 작업을 담당)
   - `builtin`은 `gez-commands` 목록에 있는 명령만 허용
-- [ ] **`/api/browse` 제한**: 기본 홈 디렉터리 이하, `--browse-root` 옵션으로 변경
-- [ ] **미들웨어 구조**: `Handler()`에서 `withSecurity(mux)` 한 겹으로 감싸 핸들러별 누락 방지
-- [ ] **보안 헤더**: `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'self'`, `X-Frame-Options: DENY`
+- [x] **`/api/browse` 제한**: `--browse-root` 옵션으로 폴더 탐색·`?dir=` 전환 범위 제한 (`..`·심볼릭 링크 이탈 차단)
+  - 기본값은 제한 없음으로 결정 — 토큰 인증으로 본인만 접근 가능하고, 홈 밖 드라이브(예: `D:\Projects`)의 저장소를 쓰는 경우가 많음
+- [x] **미들웨어 구조**: `Handler()`에서 `withSecurity(mux)` 한 겹으로 감싸 핸들러별 누락 방지
+- [x] **보안 헤더**: `X-Content-Type-Options: nosniff`, `Content-Security-Policy: default-src 'self'`, `X-Frame-Options: DENY`
 
 #### 완료 기준
-- 다른 기기에서 `<IP>:7777` 접속 불가
-- 토큰 없이 `curl -X POST localhost:7777/api/commit` → 401
-- 외부 Origin에서 `text/plain` POST → 403/415
-- 보안 미들웨어 단위 테스트 통과
+- [x] 다른 기기에서 `<IP>:7777` 접속 불가
+- [x] 토큰 없이 `curl -X POST localhost:7777/api/commit` → 401
+- [x] 외부 Origin에서 `text/plain` POST → 403/415
+- [x] 보안 미들웨어 단위 테스트 통과 (`internal/webui/security_test.go`)
+
+#### 후속 과제
+- [ ] git 인자로 쓰이는 요청 값(브랜치명·해시 등)이 `-`로 시작하지 않는지 검증 (옵션 주입 방지)
 
 ### 3.2 설치 / 배포 (v0.8.0, 난이도 M)
 

@@ -10,9 +10,28 @@ gez web                # 동일 (명시적)
 gez gui                # 동일 (alias)
 gez --port 8080        # 포트 변경
 gez --no-browser       # 서버만 실행 (브라우저 열지 않음)
+gez --host 0.0.0.0     # 외부 접속 허용 (주의: 같은 네트워크에서 접속 가능)
+gez --browse-root ~/projects   # 폴더 탐색·저장소 전환 범위 제한
+gez --token <값>       # 고정 토큰 사용 (환경변수 GEZ_TOKEN 도 가능)
 ```
 
-브라우저가 자동으로 열리며 `http://localhost:7777` 에 접속됩니다.
+브라우저가 자동으로 열리며 `http://127.0.0.1:7777/?token=…` 에 접속됩니다.
+
+### 보안
+
+Web GUI는 git 명령과 등록된 빌드 스크립트를 실행할 수 있으므로 다음과 같이 보호됩니다.
+
+| 보호 | 내용 |
+|---|---|
+| 접속 범위 | 기본 `127.0.0.1` 바인딩 — 이 PC에서만 접속. `--host` 지정 시에만 외부 허용 (시작 시 경고) |
+| 세션 토큰 | 실행마다 랜덤 토큰 발급. 터미널에 출력된 `?token=` 주소로 첫 접속 시 쿠키(HttpOnly, SameSite=Strict)로 교환되고 주소창에서 토큰이 제거됨 |
+| CSRF 방어 | POST/DELETE는 같은 출처(Origin, Sec-Fetch-Site)에서 온 `application/json` 요청만 허용 |
+| DNS rebinding 방어 | loopback 바인딩 시 Host 헤더가 `127.0.0.1` / `localhost` / `[::1]` 가 아니면 거부 |
+| 명령 실행 제한 | `/api/run`은 등록된 커스텀 명령과 Commands 탭의 gez 명령만 실행. 임의 셸·git 인자 실행 불가 |
+| 탐색 범위 | `--browse-root` 지정 시 폴더 탐색과 `?dir=` 전환을 해당 경로 이하로 제한 (`..`, 심볼릭 링크 이탈 차단) |
+| 보안 헤더 | CSP, `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy: no-referrer` |
+
+토큰 주소를 다른 사람과 공유하지 마세요. 브라우저 쿠키가 지워졌다면 터미널에 출력된 주소로 다시 접속하거나 gez를 재실행하세요.
 
 ---
 
@@ -403,7 +422,7 @@ gez vscode          # .vscode/tasks.json 생성
 | POST | `/api/tag` | 태그 생성 |
 | GET | `/api/workspace` | 워크스페이스 프로젝트 목록 |
 | GET | `/api/custom` | 커스텀 명령어 목록 |
-| POST | `/api/run` | 명령어 실행 — `type`: `custom`/`git`/`shell`/`builtin` |
+| POST | `/api/run` | 명령어 실행 — `type`: `custom`(등록된 이름) / `builtin`(gez-commands 목록과 일치하는 인자만) |
 | GET | `/api/stream/{id}` | SSE 스트리밍 출력 |
 | POST | `/api/clean` | untracked 파일 정리 (`{force, dirs}`) |
 | GET | `/api/repos` | 워크스페이스 저장소 목록 |
@@ -415,7 +434,18 @@ gez vscode          # .vscode/tasks.json 생성
 모든 API에 `?dir=/path/to/repo` 파라미터를 추가하면 서버 기본 디렉토리가 아닌 지정 저장소에서 명령을 실행합니다.
 
 ```bash
-curl "http://localhost:7777/api/status?dir=/Users/jiwan/PycharmProjects/AwsBillings"
+curl -H "X-Gez-Token: $GEZ_TOKEN" "http://127.0.0.1:7777/api/status?dir=$HOME/projects/backend"
+```
+
+### 스크립트에서 호출
+
+모든 API는 토큰이 필요합니다. `gez --token <값>` 또는 `GEZ_TOKEN` 환경변수로 토큰을 고정한 뒤 `X-Gez-Token` 헤더로 보내세요. POST/DELETE는 `Content-Type: application/json`이 필요합니다.
+
+```bash
+export GEZ_TOKEN=$(openssl rand -hex 32)
+gez --no-browser &
+curl -X POST -H "X-Gez-Token: $GEZ_TOKEN" -H "Content-Type: application/json" \
+     -d '{}' http://127.0.0.1:7777/api/fetch
 ```
 
 ---
